@@ -103,8 +103,7 @@ def final(text) -> dict:
     return {"content": text, "tool_calls": []}
 
 
-GOOD_TEXT = ("DWSRF obligations rose from {fact:FY2022} to {fact:FY2023}, "
-             "an increase of {change:FY2022-FY2023}.")
+GOOD_TEXT = "DONE"  # the model's closing message after its tool calls; it is never shown
 
 
 @pytest.fixture

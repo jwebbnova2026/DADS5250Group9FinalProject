@@ -3,13 +3,16 @@
 Pipeline for one question (a "run"):
   1. interpret  - model mode: one structured-output call (INTERPRET_PROMPT + JSON schema).
                   offline mode: a keyword interpreter that fills the same fields.
-  2. decide     - plain Python rules turn the interpretation into answer / clarify / unsupported.
+  2. decide     - model mode first adds any year or restriction named in the question that the
+                  model's plan left out. Then plain Python rules turn the interpretation
+                  into answer / clarify / unsupported.
                   Python, not the model, has the final say on coverage.
-  3. retrieve   - model mode: the model calls tools that return evidence *by placeholder*.
-                  offline mode: Python calls the same tool functions directly.
-  4. write      - model mode: the model writes 2-3 sentences using placeholders only.
-                  The text is rejected if it contains any figure the code did not produce;
-                  the run then falls back to the fixed template (and says so in the trace).
+  3. retrieve   - model mode: the model calls tools to retrieve the evidence (no figures).
+                  offline mode: Python calls the same tool function directly.
+                  The model must retrieve every requested year itself; if it does not, code
+                  retrieves them and the report is labelled as a tool fallback.
+  4. write      - code writes every factual sentence from a fixed template. The model
+                  writes no answer prose (see the note above PLACEHOLDER).
   5. render     - placeholders become figures from data.year_summary, the same numbers
                   that feed the chart and the transaction table.
 """
@@ -26,7 +29,7 @@ from typing import Literal, Protocol
 from pydantic import BaseModel, ValidationError
 
 from . import data
-from .prompts import ANSWER_PROMPT, INTERPRET_PROMPT
+from .prompts import INTERPRET_PROMPT, RETRIEVE_PROMPT
 
 TOPIC_NAME = "Drinking Water State Revolving Fund (DWSRF)"
 DWSRF_TERMS = ["drinking water", "dwsrf", "66.468", "this program", "the program"]
@@ -47,7 +50,7 @@ class Interpretation(BaseModel):
     measure: Literal["obligations", "outlays", "unclear"]
     fiscal_years: list[int]
     year_basis: Literal["fiscal", "calendar", "unclear", "none"]
-    unsupported_filters: list[str]  # e.g. "state: California"; this version has nationwide totals only
+    unsupported_filters: list[str]  # e.g. "state: California", "calculation: average"; nationwide totals only
     clarification_question: str
     reason: str
 
@@ -116,7 +119,7 @@ def offline_interpret(question: str) -> Interpretation:
         status, reason = "unsupported", "That question is not about federal spending."
     return Interpretation(status=status, topic=topic, other_topic_name=other or "",
                           measure=measure, fiscal_years=years, year_basis=basis,
-                          unsupported_filters=find_filters(t),
+                          unsupported_filters=find_restrictions(question),
                           clarification_question="", reason=reason)
 
 
@@ -140,14 +143,51 @@ STATES = ["alabama", "alaska", "arizona", "arkansas", "california", "colorado", 
           "south carolina", "south dakota", "tennessee", "texas", "utah", "vermont", "virginia", "washington",
           "west virginia", "wisconsin", "wyoming", "district of columbia", "puerto rico", "guam"]
 BREAKDOWNS = r"\b(by state|per state|each state|which states?|by recipient|recipients?|county|counties|city|cities|tribes?|tribal|congressional district|zip code|by month|per month|monthly|quarterly)\b"
+POSTAL = {"AL", "AK", "AZ", "AR", "CA", "CO", "CT", "DE", "FL", "GA", "HI", "ID", "IL", "IN", "IA", "KS", "KY",
+          "LA", "ME", "MD", "MA", "MI", "MN", "MS", "MO", "MT", "NE", "NV", "NH", "NJ", "NM", "NY", "NC", "ND",
+          "OH", "OK", "OR", "PA", "RI", "SC", "SD", "TN", "TX", "UT", "VT", "VA", "WA", "WV", "WI", "WY", "DC",
+          "PR", "GU"}
+# Calculations this version does not do. It reports one thing: nationwide yearly totals
+# (and the change between them). Anything else is declined rather than answered with a total.
+CALCULATIONS = [
+    (r"\baverage|\bmean\b|\bmedian\b|\bper (award|grant|recipient|transaction|project|capita|person|resident)\b",
+     "calculation: average or per-unit figure"),
+    (r"\b(largest|biggest|smallest|highest|lowest|top \w+|rank\w*|most|least)\b", "calculation: ranking"),
+    (r"\bhow many\b|\bnumber of\b|\bcount of\b", "calculation: count"),
+    (r"\bshare of\b|\bproportion\b|\bratio\b|\bper ?cent of\b", "calculation: share or ratio"),
+]
 
 
-def find_filters(t: str) -> list[str]:
-    """Filters or breakdowns the question asks for. This version answers nationwide yearly totals only."""
-    t = re.sub(r"state revolving funds?", " ", t)  # the program name contains "state"
+def find_restrictions(question: str) -> list[str]:
+    """Filters, breakdowns and calculations named in the question (original casing).
+
+    Used by the offline interpreter, and checked against the model's plan so a model
+    that leaves out "in CA" or "average" cannot turn the question into a plain total.
+    """
+    t = re.sub(r"state revolving funds?", " ", question.lower())  # the program name contains "state"
     found = [f"state: {s.title()}" for s in STATES if re.search(rf"\b{s}\b", t)]
+    if not question.isupper():  # in an all-caps question, IN/OR/ME are ordinary words
+        found += [f"state: {c}" for c in sorted(set(re.findall(r"\b([A-Z]{2})\b", question)) & POSTAL)]
     found += [f"breakdown: {m}" for m in sorted(set(re.findall(BREAKDOWNS, t)))]
+    found += [label for pattern, label in CALCULATIONS if re.search(pattern, t)]
     return found
+
+
+def check_plan(interp: Interpretation, question: str) -> tuple[Interpretation, list[str]]:
+    """Add explicit years and restrictions from the question that the model's plan left out."""
+    added = []
+    missing_r = [r for r in find_restrictions(question) if r not in interp.unsupported_filters]
+    missing_y = [y for y in extract_years(question.lower()) if y not in interp.fiscal_years]
+    update = {}
+    if missing_r:
+        update["unsupported_filters"] = interp.unsupported_filters + missing_r
+        added += missing_r
+    if missing_y:
+        update["fiscal_years"] = sorted(set(interp.fiscal_years) | set(missing_y))
+        if interp.year_basis == "none":
+            update["year_basis"] = "fiscal" if re.search(r"\bfy|fiscal", question.lower()) else "unclear"
+        added += [f"year: {y}" for y in missing_y]
+    return (interp.model_copy(update=update) if update else interp), added
 
 
 @dataclass
@@ -169,7 +209,7 @@ def decide(i: Interpretation, coverage: tuple[int, ...], model_text_ok=lambda s:
         return Decision("unsupported", message=f"{name} is not in the loaded data. {scope}")
     if i.unsupported_filters:
         what = "; ".join(i.unsupported_filters)
-        return Decision("unsupported", message=f"This version reports nationwide yearly totals only, so it cannot apply this filter or breakdown ({what}). {scope}")
+        return Decision("unsupported", message=f"This version reports nationwide yearly totals only, so it cannot apply this filter, breakdown or calculation ({what}). {scope}")
     if i.measure == "outlays":
         return Decision("unsupported", message="The extract records obligations (commitments to pay), not outlays (payments), so it cannot answer questions about outlays. " + scope)
     if i.year_basis == "calendar":
@@ -199,7 +239,7 @@ def decide(i: Interpretation, coverage: tuple[int, ...], model_text_ok=lambda s:
 TOOLS = [
     {"type": "function", "function": {
         "name": "get_fiscal_year_totals",
-        "description": "Obligation totals for DWSRF (66.468) by federal fiscal year, from the dated USAspending extract. Returns a fact placeholder per year (amount, year and citation together), the direction of change, and whether each total was independently verified.",
+        "description": "Retrieve obligation totals for DWSRF (66.468) by federal fiscal year from the dated USAspending extract. The application keeps the figures; you get confirmation and verification status per year.",
         "parameters": {"type": "object", "additionalProperties": False, "required": ["fiscal_years"],
                        "properties": {"fiscal_years": {"type": "array", "items": {"type": "integer"}}}}}},
     {"type": "function", "function": {
@@ -216,17 +256,10 @@ def run_tool(name: str, args: dict, ds: data.Dataset, allowed: list[int]) -> dic
         return {"error": f"fiscal_years must be a non-empty subset of {allowed}"}
     years = sorted(set(years))
     if name == "get_fiscal_year_totals":
-        sums = {y: data.year_summary(ds, y) for y in years}
-        out = {"years": [{
-            "fiscal_year": y, "fact": f"{{fact:FY{y}}}", "verified": sums[y]["verified"],
-            "verification_note": "verified against USAspending" if sums[y]["verified"] else "NOT verified",
-        } for y in years]}
-        if len(years) >= 2:
-            a, b = years[0], years[-1]
-            diff = sums[b]["total"] - sums[a]["total"]
-            out["change"] = {"placeholder": f"{{change:FY{a}-FY{b}}}",
-                             "direction": "increase" if diff > 0 else "decrease" if diff < 0 else "no change"}
-        return out
+        # The model never sees figures: code writes every factual sentence from these totals.
+        return {"years": [{"fiscal_year": y, "retrieved": True, "verified": data.year_summary(ds, y)["verified"]}
+                          for y in years],
+                "note": "Totals retrieved. The application renders the figures and citations; reply DONE when finished."}
     if name == "get_data_caveats":
         src = ds.source
         return {
@@ -241,9 +274,11 @@ def run_tool(name: str, args: dict, ds: data.Dataset, allowed: list[int]) -> dic
 
 # ---------------------------------------------------------------- placeholders and validation
 #
-# The model never places an amount, a year label or a citation by itself. It can only
-# insert {fact:FY2022}, which Python renders as one unit: "$3,139,360,952.00 in FY2022 [1]",
-# and {change:FY2022-FY2023}. So an amount can never be attached to the wrong year.
+# Every factual sentence is written by code (template_answer). The model writes no answer
+# prose at all: a second review showed that even with amounts bound to their years, model
+# wording could reverse a finding ("fell" when obligations rose). {fact:FY2022} renders as
+# one unit, "$3,139,360,952.00 in FY2022 [1]", so an amount cannot be detached from its year.
+# figure_problems() still screens the model's clarifying questions for figures.
 
 PLACEHOLDER = re.compile(r"\{fact:FY(\d{4})\}|\{change:FY(\d{4})-FY(\d{4})\}")
 NUMBER_WORDS = re.compile(
@@ -280,10 +315,6 @@ def figure_problems(text: str, allowed_years: list[int], years_in_text: bool = F
     for m in NUMBER_WORDS.finditer(bare):
         problems.append(f"number word '{m.group(0)}'")
     return problems
-
-
-def missing_facts(text: str, years: list[int]) -> list[str]:
-    return [f"FY{y} fact missing" for y in years if f"{{fact:FY{y}}}" not in text]
 
 
 def verification_suffix(years: list[int], ds: data.Dataset) -> str:
@@ -403,6 +434,9 @@ def run_question(question: str, ds: data.Dataset, model: CappedModel | None = No
         interp = offline_interpret(combined)
         trace.append({"step": "interpret", "technique": "keyword rules (offline baseline)",
                       "by": "code", "interpretation": interp.model_dump()})
+    else:
+        interp, added = check_plan(interp, combined)
+        trace.append({"step": "check_plan", "by": "code", "added_from_question": added})
 
     # 2. decide
     decision = decide(interp, ds.coverage_years, model_text_ok=clar_ok if model else (lambda s: True))
@@ -414,17 +448,16 @@ def run_question(question: str, ds: data.Dataset, model: CappedModel | None = No
 
     years = decision.fiscal_years
 
-    # 3 + 4. retrieve with tools and write
-    text = None
+    # 3. retrieve: the model must fetch the totals for every year with its own tool call
+    covered: set[int] = set()
     if model:
-        messages = [{"role": "system", "content": ANSWER_PROMPT},
-                    {"role": "user", "content": f"Question: {full_q}\nAnswer for fiscal years: {years}"}]
+        messages = [{"role": "system", "content": RETRIEVE_PROMPT},
+                    {"role": "user", "content": f"Question: {full_q}\nFiscal years to retrieve: {years}"}]
         try:
             while True:
                 resp = model.complete(messages, tools=TOOLS)
                 if not resp["tool_calls"]:
-                    text = resp["content"] or ""
-                    break
+                    break  # any prose the model adds is ignored
                 messages.append({"role": "assistant", "content": resp["content"], "tool_calls": [
                     {"id": c["id"], "type": "function", "function": {"name": c["name"], "arguments": c["arguments"]}}
                     for c in resp["tool_calls"]]})
@@ -436,28 +469,25 @@ def run_question(question: str, ds: data.Dataset, model: CappedModel | None = No
                     result = run_tool(c["name"], args, ds, years)
                     trace.append({"step": "tool_call", "technique": "tool calling", "by": "model",
                                   "tool": c["name"], "arguments": args, "result": result})
+                    if c["name"] == "get_fiscal_year_totals" and "error" not in result:
+                        covered |= set(args["fiscal_years"])
                     messages.append({"role": "tool", "tool_call_id": c["id"], "content": json.dumps(result)})
         except CallCapReached as e:
-            trace.append({"step": "write", "by": "model", "rejected": str(e)})
-            text = None
-        if text is not None:
-            problems = figure_problems(text, years) + missing_facts(text, years)
-            trace.append({"step": "validate", "by": "code", "model_text": text,
-                          "accepted": not problems, "problems": problems})
-            if problems:
-                text = None
-    else:
+            trace.append({"step": "retrieve", "by": "model", "stopped": str(e)})
+
+    tool_fallback = bool(model) and not set(years) <= covered
+    if not model or tool_fallback:
         result = run_tool("get_fiscal_year_totals", {"fiscal_years": years}, ds, years)
-        trace.append({"step": "tool_call", "by": "code", "tool": "get_fiscal_year_totals",
-                      "arguments": {"fiscal_years": years}, "result": result})
+        step = {"step": "tool_call", "by": "code", "tool": "get_fiscal_year_totals",
+                "arguments": {"fiscal_years": years}, "result": result}
+        if tool_fallback:
+            missing = sorted(set(years) - covered)
+            step["fallback"] = f"the model did not retrieve totals for {', '.join(f'FY{y}' for y in missing)}"
+        trace.append(step)
 
-    used_template = text is None
-    if used_template:
-        text = template_answer(years, ds)
-        trace.append({"step": "write", "by": "code", "template": True})
-    text += verification_suffix(years, ds)
-
-    # 5. render
+    # 4. write (code only) and 5. render
+    text = template_answer(years, ds) + verification_suffix(years, ds)
+    trace.append({"step": "write", "by": "code", "template": True})
     return {"status": "answered", "message": "", "years": years, "combined_question": combined,
-            "answer": render(text, ds, years), "answer_template": text, "used_template": used_template,
-            "trace": trace, "model_calls": model.calls if model else 0}
+            "answer": render(text, ds, years), "evidence_by": "code" if (tool_fallback or not model) else "model",
+            "tool_fallback": tool_fallback, "trace": trace, "model_calls": model.calls if model else 0}

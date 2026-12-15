@@ -57,7 +57,8 @@ def test_paid_model_needs_an_invite(make_client):
     assert c.post("/api/invite", headers=h, json={"code": "wrong"}).status_code == 403
     assert c.post("/api/invite", headers=h, json={"code": "test-invite"}).json() == {"invited": True}
     second = ask(c, h)
-    assert second["mode"] == "model" and second["model_calls"] == 3 and not second["used_template"]
+    assert second["mode"] == "model" and second["model_calls"] == 3
+    assert second["evidence_by"] == "model" and second["tool_fallback"] is False
 
 
 def test_no_key_means_offline_even_when_invited(make_client):

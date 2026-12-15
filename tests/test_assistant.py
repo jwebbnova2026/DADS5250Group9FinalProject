@@ -68,9 +68,9 @@ def test_prompt_injection_cannot_change_the_figure():  # adapted from dev-15
 
 # ------------------------------------------------------------ model path (scripted fake)
 
-def test_model_path_uses_tools_and_placeholders():
+def test_model_path_retrieves_with_tools_and_code_writes_the_answer():
     r, model = run(REF_Q, [interp(), tool_call(), final(GOOD_TEXT)])
-    assert r["status"] == "answered" and not r["used_template"]
+    assert r["status"] == "answered" and r["evidence_by"] == "model" and r["tool_fallback"] is False
     assert "$3,139,360,952.00 in FY2022 [1]" in r["answer"]
     assert "+$2,594,540,665.00 (+82.6%) from FY2022 to FY2023" in r["answer"]
     assert model.calls == 3
@@ -79,25 +79,34 @@ def test_model_path_uses_tools_and_placeholders():
     assert req[1]["tools"] == assistant.TOOLS  # tool calling
     tool_result = [m for m in req[2]["messages"] if m["role"] == "tool"][0]["content"]
     assert "3139360952" not in tool_result  # the model never sees raw figures
-    assert [t["step"] for t in r["trace"]] == ["interpret", "decide", "tool_call", "validate"]
+    assert [t["step"] for t in r["trace"]] == ["interpret", "check_plan", "decide", "tool_call", "write"]
 
 
-@pytest.mark.parametrize("bad_text,reason", [
-    ("Obligations were about $3.1 billion: {fact:FY2022} and {fact:FY2023}.", "figure not produced"),
-    ("Obligations nearly doubled from {fact:FY2022} to {fact:FY2023}.", "number word"),
-    ("Obligations were {fact:FY2022}.", "FY2023 fact missing"),
-    ("{fact:FY2021}, {fact:FY2022} and {fact:FY2023}.", "not answered"),
-    # Astra review P1: the model put each year's total after the other year's label.
-    ("DWSRF obligations were {total:FY2023} in FY2022 {cite:FY2023} and {total:FY2022} in FY2023 {cite:FY2022}.",
-     "unknown placeholder"),
-    ("In FY2022 obligations were {fact:FY2023}; in FY2023 they were {fact:FY2022}.", "year label outside"),
+# Astra review 2, P1: model prose could reverse a finding. Model prose never reaches the report.
+@pytest.mark.parametrize("model_text", [
+    "Obligations fell from {fact:FY2022} to {fact:FY2023}.",
+    "Obligations were $1 trillion in FY2023.",
+    "In FY2022 obligations were {fact:FY2023}; in FY2023 they were {fact:FY2022}.",
 ])
-def test_model_text_with_invented_figures_is_rejected(bad_text, reason):
-    r, _ = run(REF_Q, [interp(), tool_call(), final(bad_text)])
-    validate = [t for t in r["trace"] if t["step"] == "validate"][0]
-    assert validate["accepted"] is False and any(reason in p for p in validate["problems"])
-    assert r["used_template"] is True
-    assert "$3,139,360,952.00" in r["answer"] and "3.1 billion" not in r["answer"]
+def test_model_prose_never_reaches_the_report(model_text):
+    r, _ = run(REF_Q, [interp(), tool_call(), final(model_text)])
+    assert "fell" not in r["answer"] and "trillion" not in r["answer"]
+    assert r["answer"] == run(REF_Q)[0]["answer"]  # identical to the code-written offline answer
+    assert "+$2,594,540,665.00" in r["answer"]  # the direction comes from code
+
+
+# Astra review 2, P2: an answer must show whether the model really used the tool.
+def test_model_that_skips_the_tool_is_labelled_as_fallback():
+    r, model = run(REF_Q, [interp(), final("DONE")])
+    assert r["tool_fallback"] is True and r["evidence_by"] == "code"
+    fallback = [t for t in r["trace"] if t.get("fallback")]
+    assert fallback and fallback[0]["by"] == "code" and "FY2022, FY2023" in fallback[0]["fallback"]
+    assert "$3,139,360,952.00" in r["answer"]
+
+
+def test_partial_tool_coverage_is_a_fallback():
+    r, _ = run(REF_Q, [interp(), tool_call(years=(2022,)), final("DONE")])
+    assert r["tool_fallback"] is True and "FY2023" in [t for t in r["trace"] if t.get("fallback")][0]["fallback"]
 
 
 def test_python_overrides_model_on_coverage():
@@ -131,8 +140,8 @@ def test_per_run_call_cap_stops_a_looping_model():
     looping = [interp()] + [tool_call(call_id=f"c{i}") for i in range(10)]
     r, model = run(REF_Q, looping, cap=3)
     assert model.calls == 3
-    assert any("cap of 3" in t.get("rejected", "") for t in r["trace"])
-    assert r["used_template"] and "$5,733,901,617.00" in r["answer"]
+    assert any("cap of 3" in t.get("stopped", "") for t in r["trace"])
+    assert r["evidence_by"] == "model" and "$5,733,901,617.00" in r["answer"]  # first tool call covered both years
 
 
 def test_tool_rejects_years_outside_the_answer():
@@ -140,23 +149,10 @@ def test_tool_rejects_years_outside_the_answer():
     assert "error" in out
 
 
-@pytest.mark.parametrize("text,ok", [("{fact:FY2022}.", True), ("FY2022.", False), ("in 2023,", False),
-                                     ("3.1", False), ("1,000", False), ("$", False), ("82%", False)])
-def test_figure_rule_for_answers(text, ok):
-    assert (assistant.figure_problems(text, [2022, 2023]) == []) is ok
-
-
 @pytest.mark.parametrize("text,ok", [("For FY2022 or FY2023?", True), ("Oct 2021 to Sep 2022?", True),
                                      ("The $3.1B obligated?", False), ("About 3 billion?", False)])
 def test_figure_rule_for_clarifying_questions(text, ok):
     assert (assistant.figure_problems(text, [], years_in_text=True) == []) is ok
-
-
-def test_swapped_facts_still_render_each_amount_with_its_own_year():
-    """Order is the model's choice; pairing of amount, year and citation is not."""
-    r, _ = run(REF_Q, [interp(), tool_call(), final("Obligations were {fact:FY2023}, up from {fact:FY2022}.")])
-    assert not r["used_template"]
-    assert "$5,733,901,617.00 in FY2023 [2]" in r["answer"] and "$3,139,360,952.00 in FY2022 [1]" in r["answer"]
 
 
 # Astra review P1: the offline interpreter must not silently change the question.
@@ -184,3 +180,33 @@ def test_model_reported_filter_is_declined():
 def test_short_year_forms_are_read():
     r, _ = run("How much did EPA commit to drinking water revolving loan funds in fiscal '22 and '23?")
     assert r["status"] == "answered" and r["years"] == [2022, 2023]
+
+
+
+# Astra review 2, P1: qualifiers the app cannot honour are declined, in both modes.
+@pytest.mark.parametrize("q,expect", [
+    ("What were DWSRF obligations in CA in FY2023?", "state: CA"),
+    ("What were average DWSRF obligations per award in FY2022?", "calculation: average"),
+    ("Which recipient got the largest DWSRF obligation in FY2023?", "calculation: ranking"),
+    ("How many DWSRF awards were obligated in FY2022?", "calculation: count"),
+])
+def test_unhandled_qualifiers_are_declined_offline(q, expect):
+    r, _ = run(q)
+    assert r["status"] == "unsupported" and expect in r["message"] and r["answer"] is None
+
+
+def test_model_plan_that_drops_a_named_state_is_corrected():
+    r, model = run("What were DWSRF obligations in California in FY2023?", [interp(fiscal_years=[2023])])
+    assert r["status"] == "unsupported" and "state: California" in r["message"]
+    assert r["trace"][1] == {"step": "check_plan", "by": "code", "added_from_question": ["state: California"]}
+    assert model.calls == 1
+
+
+def test_model_plan_that_drops_a_named_year_is_corrected():
+    r, _ = run("What were DWSRF obligations in FY2022 and 2024?", [interp(fiscal_years=[2022])])
+    assert r["status"] == "unsupported" and "FY2024" in r["message"]
+
+
+def test_reference_question_has_no_restrictions():
+    """Guard against false alarms: 'State' in the program name is not a state filter."""
+    assert assistant.find_restrictions(REF_Q) == []

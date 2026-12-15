@@ -108,7 +108,8 @@ def build_report(question: str, result: dict, ds: data.Dataset, mode: str, mode_
         "source": source_info(ds),
         "trace": result["trace"],
         "model_calls": result["model_calls"],
-        "used_template": result.get("used_template"),
+        "evidence_by": result.get("evidence_by"),  # "model" = the model's own tool calls retrieved every year
+        "tool_fallback": result.get("tool_fallback", False),
     }
 
 
@@ -221,6 +222,8 @@ def create_app(settings: Settings | None = None, dataset: data.Dataset | None = 
             note = f"Model call failed ({type(e).__name__}); the free offline interpreter answered instead."
             mode, result = "offline", assistant.run_question(body.question.strip(), ds, None, prior_q, prior_c)
 
+        if result.get("tool_fallback"):
+            note += " The model did not retrieve every year's totals with its tool, so code retrieved them (tool fallback)."
         report = build_report(body.question.strip(), result, ds, mode, note)
         report["follows_up"] = body.follow_up_to
         report["source_current"] = True

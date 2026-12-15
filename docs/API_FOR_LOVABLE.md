@@ -29,7 +29,7 @@ Branch on `status`:
 - `"needs_clarification"`: show `clarification_question` and a reply box. Send the reply as a new `POST /api/ask` with `follow_up_to` set to this `report_id`.
 - `"unsupported"`: show `unsupported_reason`. There is no chart.
 
-Also show `mode_note` in small text: whether the model or the free offline interpreter answered, and why. `trace` is a "How this answer was produced" panel for the demo: interpretation JSON, tool calls, and validation result. Render it collapsed, as formatted JSON.
+Also show `mode_note` in small text: whether the model or the free offline interpreter answered, and why. `trace` is a "How this answer was produced" panel for the demo: interpretation JSON, plan check, and tool calls. `evidence_by` is `"model"` when the model's own tool calls retrieved every year, otherwise `"code"`. If `tool_fallback` is true, show a small "tool fallback" tag. Render it collapsed, as formatted JSON.
 
 Each bar has `verified`. Mark verified bars with ✓ and say "verified against USAspending"; for an unverified bar, show `years[].verification_note`.
 
@@ -80,6 +80,8 @@ Authorization: Bearer 6q9w...Uff8
   "source": {"publisher": "USAspending.gov (U.S. Department of the Treasury)", "assistance_listing": "66.468",
              "retrieved_at_utc": "2026-12-15T00:09:20+00:00", "...": "..."},
   "trace": [{"step": "interpret", "...": "..."}, {"step": "decide"}, {"step": "tool_call"}, {"step": "write"}],
+  "evidence_by": "code",
+  "tool_fallback": false,
   "model_calls": 0
 }
 ```

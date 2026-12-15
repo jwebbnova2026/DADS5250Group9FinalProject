@@ -25,11 +25,17 @@ def test_reference_question_with_real_model():
     client = assistant.OpenAIClient(os.environ["OPENAI_API_KEY"], os.getenv("OPENAI_MODEL", "gpt-5-mini"))
     model = assistant.CappedModel(client, int(os.getenv("MAX_MODEL_CALLS_PER_RUN", "4")))
     r = assistant.run_question(REF_Q, data.default_dataset(), model)
-    print("\nANSWER:", r["answer"], "\nTEMPLATE USED:", r["used_template"], "\nCALLS:", model.calls)
+    print("\nANSWER:", r["answer"], "\nEVIDENCE BY:", r["evidence_by"], "\nCALLS:", model.calls)
     for t in r["trace"]:
         print(" ", t)
     assert r["status"] == "answered" and r["years"] == [2022, 2023]
     assert "$3,139,360,952.00" in r["answer"] and "$5,733,901,617.00" in r["answer"]
+    # The tool-calling technique really happened: the model itself retrieved both years.
+    model_years = {y for t in r["trace"]
+                   if t["step"] == "tool_call" and t["by"] == "model" and t["tool"] == "get_fiscal_year_totals"
+                   and "error" not in t["result"] for y in t["arguments"]["fiscal_years"]}
+    assert model_years == {2022, 2023}
+    assert r["tool_fallback"] is False and r["evidence_by"] == "model"
 
 
 def test_usaspending_still_matches():
