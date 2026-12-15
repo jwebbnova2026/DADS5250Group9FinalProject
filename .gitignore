@@ -1,0 +1,12 @@
+# Secrets: never commit
+.env
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Re-downloadable raw zip from USAspending, and the local SQLite database
+data/raw/
+var/

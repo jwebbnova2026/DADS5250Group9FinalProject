@@ -1,0 +1,3 @@
+# The extract is hashed (SHA-256) to tie it to its verification record.
+# Keep its bytes exactly as written: no line-ending conversion on any OS.
+data/*.csv -text

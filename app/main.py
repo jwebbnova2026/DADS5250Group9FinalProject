@@ -1,0 +1,268 @@
+"""FastAPI backend. Start with:  uvicorn app.main:create_app --factory --port 8000
+
+Endpoints are described for the frontend in docs/API_FOR_LOVABLE.md.
+Interactive docs: http://localhost:8000/docs
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable
+
+from dotenv import load_dotenv
+from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
+
+from . import assistant, data
+from .store import Store
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+@dataclass
+class Settings:
+    openai_api_key: str = ""
+    openai_model: str = "gpt-5-mini"
+    demo_accounts: dict[str, str] = field(default_factory=dict)
+    invite_code: str = ""
+    max_model_calls_per_run: int = 4
+    model_runs_per_day: int = 40
+    allowed_origins: list[str] = field(default_factory=lambda: ["*"])
+    db_path: str = "var/app.db"
+
+    @classmethod
+    def from_env(cls) -> "Settings":
+        load_dotenv(ROOT / ".env")
+        accounts = {}
+        for pair in os.getenv("DEMO_ACCOUNTS", "").split(","):
+            if ":" in pair:
+                u, p = pair.strip().split(":", 1)
+                accounts[u] = p
+        db = os.getenv("DB_PATH", "var/app.db")
+        return cls(
+            openai_api_key=os.getenv("OPENAI_API_KEY", "").strip(),
+            openai_model=os.getenv("OPENAI_MODEL", "gpt-5-mini").strip(),
+            demo_accounts=accounts,
+            invite_code=os.getenv("INVITE_CODE", "").strip(),
+            max_model_calls_per_run=int(os.getenv("MAX_MODEL_CALLS_PER_RUN", "4")),
+            model_runs_per_day=int(os.getenv("MODEL_RUNS_PER_DAY", "40")),
+            allowed_origins=[o.strip() for o in os.getenv("ALLOWED_ORIGINS", "*").split(",") if o.strip()],
+            db_path=db if Path(db).is_absolute() else str(ROOT / db),
+        )
+
+
+class LoginIn(BaseModel):
+    username: str
+    password: str
+
+
+class InviteIn(BaseModel):
+    code: str
+
+
+class AskIn(BaseModel):
+    question: str = Field(min_length=1, max_length=500)
+    follow_up_to: str | None = Field(default=None, description="report_id of a clarification this question answers")
+    use_model: bool = Field(default=True, description="false forces the free offline interpreter")
+
+
+def build_report(question: str, result: dict, ds: data.Dataset, mode: str, mode_note: str) -> dict:
+    years = []
+    for n, fy in enumerate(result["years"], start=1):
+        s = data.year_summary(ds, fy)
+        years.append({
+            "fiscal_year": fy, "label": f"FY{fy}",
+            "total": str(s["total"]), "total_display": data.money(s["total"]),
+            "row_count": s["row_count"], "negative_rows": s["negative_rows"],
+            "negative_total": str(s["negative_total"]),
+            "verified": s["verified"], "verification_note": s["verification_note"],
+            "problems": s["problems"], "citation_id": n,
+        })
+    src = ds.source
+    return {
+        "question": question,
+        "combined_question": result.get("combined_question", question),
+        "follows_up": None,
+        "status": result["status"],  # answered | needs_clarification | unsupported
+        "answer": result.get("answer"),
+        "clarification_question": result["message"] if result["status"] == "needs_clarification" else None,
+        "unsupported_reason": result["message"] if result["status"] == "unsupported" else None,
+        "mode": mode, "mode_note": mode_note,
+        "years": years,
+        "chart": {"type": "bar", "x_label": "Fiscal year", "y_label": "Obligations (USD)",
+                  "bars": [{"label": y["label"], "fiscal_year": y["fiscal_year"], "value": float(y["total"]),
+                            "total": y["total"], "verified": y["verified"]} for y in years]},
+        "citations": [{
+            "id": y["citation_id"], "fiscal_year": y["fiscal_year"],
+            "text": (f"USAspending.gov prime assistance transactions, Assistance Listing "
+                     f"{src.get('assistance_listing')}, action dates {y['fiscal_year'] - 1}-10-01 to "
+                     f"{y['fiscal_year']}-09-30, retrieved {src.get('retrieved_at_utc', '')[:10]}; "
+                     f"{y['row_count']} transactions."),
+            "detail_path": f"/api/reports/{{report_id}}/years/{y['fiscal_year']}",
+        } for y in years],
+        "source": source_info(ds),
+        "trace": result["trace"],
+        "model_calls": result["model_calls"],
+        "used_template": result.get("used_template"),
+    }
+
+
+def source_info(ds: data.Dataset) -> dict:
+    src, v = ds.source, ds.verification or {}
+    return {
+        "publisher": src.get("publisher"), "program": src.get("program"),
+        "assistance_listing": src.get("assistance_listing"), "awarding_agency": src.get("awarding_agency"),
+        "retrieved_at_utc": src.get("retrieved_at_utc"), "coverage_start": src.get("coverage_start"),
+        "coverage_end": src.get("coverage_end"), "fiscal_years": list(ds.coverage_years),
+        "api_endpoint": src.get("api_endpoint"), "api_request": src.get("api_request"),
+        "download_file_url": src.get("download_file_url"), "extract_file": src.get("extract_file"),
+        "extract_sha256": ds.extract_sha256,
+        "independent_check": {"checked_at_utc": v.get("checked_at_utc"), "method": v.get("method"),
+                              "all_match": v.get("all_match"),
+                              "matches_loaded_file": v.get("extract_sha256") == ds.extract_sha256} if v else None,
+    }
+
+
+def create_app(settings: Settings | None = None, dataset: data.Dataset | None = None,
+               model_factory: Callable[[Settings], assistant.ModelClient] | None = None) -> FastAPI:
+    settings = settings or Settings.from_env()
+    ds = dataset or data.default_dataset()
+    store = Store(settings.db_path, settings.demo_accounts)
+    model_factory = model_factory or (lambda s: assistant.OpenAIClient(s.openai_api_key, s.openai_model))
+
+    app = FastAPI(title="Government spending research assistant (DADS5250 demo)", version="2.0")
+    # allow_private_network lets a page served from https://*.lovable.app call this API on
+    # localhost in Chrome (Private Network Access preflight). Auth is a bearer token, not cookies.
+    app.add_middleware(CORSMiddleware, allow_origins=settings.allowed_origins, allow_methods=["*"],
+                       allow_headers=["*"], allow_private_network=True)
+
+    def current_user(authorization: str = Header(default="")) -> dict:
+        token = authorization.removeprefix("Bearer ").strip()
+        user = store.user_for_token(token) if token else None
+        if not user:
+            raise HTTPException(401, "Sign in first (Authorization: Bearer <token>).")
+        user["token"] = token
+        return user
+
+    @app.get("/", include_in_schema=False)
+    def smoke_page():
+        return FileResponse(Path(__file__).parent / "static" / "index.html")
+
+    @app.get("/api/health")
+    def health():
+        return {"ok": True, "rows_loaded": len(ds.rows), "model_configured": bool(settings.openai_api_key)}
+
+    @app.post("/api/login")
+    def login(body: LoginIn):
+        token = store.login(body.username, body.password)
+        if not token:
+            raise HTTPException(401, "Unknown username or wrong password.")
+        user = store.user_for_token(token)
+        return {"token": token, "username": user["username"], "invited": user["invited"]}
+
+    @app.post("/api/logout")
+    def logout(user: dict = Depends(current_user)):
+        store.logout(user["token"])
+        return {"ok": True}
+
+    @app.get("/api/me")
+    def me(user: dict = Depends(current_user)):
+        return {"username": user["username"], "invited": user["invited"],
+                "model_configured": bool(settings.openai_api_key),
+                "model_runs_left_today": max(0, settings.model_runs_per_day - store.model_runs_today()),
+                "max_model_calls_per_run": settings.max_model_calls_per_run}
+
+    @app.post("/api/invite")
+    def redeem_invite(body: InviteIn, user: dict = Depends(current_user)):
+        if not settings.invite_code or body.code.strip() != settings.invite_code:
+            raise HTTPException(403, "That invite code is not valid.")
+        store.mark_invited(user["username"])
+        return {"invited": True}
+
+    @app.get("/api/topic")
+    def topic():
+        return {"name": assistant.TOPIC_NAME, "reference_question":
+                "How much did the federal government obligate for the Drinking Water State Revolving Fund in FY2022 and FY2023?",
+                "source": source_info(ds)}
+
+    @app.post("/api/ask")
+    def ask(body: AskIn, user: dict = Depends(current_user)):
+        prior_q = prior_c = ""
+        if body.follow_up_to:
+            prior = store.get_report(body.follow_up_to, user["username"])
+            if not prior:
+                raise HTTPException(404, "No such report for this account.")
+            prior_q = prior.get("combined_question") or prior["question"]
+            prior_c = prior.get("clarification_question") or ""
+
+        if not body.use_model:
+            mode, note = "offline", "Offline interpreter requested."
+        elif not settings.openai_api_key:
+            mode, note = "offline", "No OPENAI_API_KEY is set on the backend, so the free offline interpreter answered."
+        elif not user["invited"]:
+            mode, note = "offline", "This account has not redeemed an invite, so the free offline interpreter answered."
+        elif not store.take_model_run(settings.model_runs_per_day):
+            mode, note = "offline", (f"The project's daily limit of {settings.model_runs_per_day} model runs is used up, "
+                                     "so the free offline interpreter answered.")
+        else:
+            mode, note = "model", f"Answered with {settings.openai_model}, capped at {settings.max_model_calls_per_run} calls."
+
+        model = assistant.CappedModel(model_factory(settings), settings.max_model_calls_per_run) if mode == "model" else None
+        try:
+            result = assistant.run_question(body.question.strip(), ds, model, prior_q, prior_c)
+        except Exception as e:  # network or provider failure: answer offline rather than fail the demo
+            if model is None:
+                raise
+            note = f"Model call failed ({type(e).__name__}); the free offline interpreter answered instead."
+            mode, result = "offline", assistant.run_question(body.question.strip(), ds, None, prior_q, prior_c)
+
+        report = build_report(body.question.strip(), result, ds, mode, note)
+        report["follows_up"] = body.follow_up_to
+        rid = store.save_report(user["username"], report)
+        for c in report["citations"]:
+            c["detail_path"] = c["detail_path"].replace("{report_id}", rid)
+        store.db.execute("UPDATE reports SET body=? WHERE id=?", (json.dumps(report), rid))
+        return report
+
+    @app.get("/api/reports")
+    def list_reports(user: dict = Depends(current_user)):
+        return {"reports": store.list_reports(user["username"])}
+
+    @app.get("/api/reports/{report_id}")
+    def get_report(report_id: str, user: dict = Depends(current_user)):
+        report = store.get_report(report_id, user["username"])
+        if not report:
+            raise HTTPException(404, "No such report for this account.")
+        return report
+
+    @app.get("/api/reports/{report_id}/years/{fiscal_year}")
+    def year_detail(report_id: str, fiscal_year: int, user: dict = Depends(current_user)):
+        """Every transaction behind one bar, plus the check that they add up to it."""
+        report = store.get_report(report_id, user["username"])
+        if not report:
+            raise HTTPException(404, "No such report for this account.")
+        shown = next((y for y in report["years"] if y["fiscal_year"] == fiscal_year), None)
+        if not shown:
+            raise HTTPException(404, f"FY{fiscal_year} is not part of this report.")
+        s = data.year_summary(ds, fiscal_year)
+        rows = [data.public_row(r) for r in s["rows"]]
+        rows_sum = sum((r["obligation"] for r in s["rows"]), data.Decimal("0")).quantize(data.CENT)
+        return {
+            "fiscal_year": fiscal_year, "label": f"FY{fiscal_year}",
+            "reported_total": shown["total"], "reported_total_display": shown["total_display"],
+            "rows_sum": str(rows_sum), "rows_sum_display": data.money(rows_sum),
+            "reconciles": str(rows_sum) == shown["total"],
+            "row_count": len(rows), "negative_rows": s["negative_rows"],
+            "verified": s["verified"], "verification_note": s["verification_note"],
+            "problems": s["problems"], "source": source_info(ds),
+            "rows": rows,
+        }
+
+    app.state.store, app.state.settings = store, settings
+    return app
+

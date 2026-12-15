@@ -1,0 +1,9 @@
+# Exact versions used to build and test this version (Python 3.12+; tested on 3.14.6, Windows 11).
+fastapi==0.168.1
+uvicorn==0.57.0
+pydantic==2.14.4
+python-dotenv==1.2.4
+openai==3.69.1
+# tests
+pytest==9.2.0
+httpx==0.29.0

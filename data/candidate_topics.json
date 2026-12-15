@@ -1,0 +1,167 @@
+{
+  "provenance": {
+    "copied_from": "branch 'build' working tree, data/taxonomy/taxonomy.json (uncommitted edits on top of commit b60c7a4), copied 2026-12-15",
+    "status": "provisional - these mappings were never verified against USAspending and are NOT loaded as data",
+    "use_in_this_version": "only to name a recognised but unsupported topic when a question asks about it"
+  },
+  "taxonomy_version": "0.1.0",
+  "topics": [
+    {
+      "topic_id": "TOP-0001",
+      "name": "Renewable energy research and development",
+      "aliases": [
+        "renewable energy",
+        "clean energy research",
+        "solar and wind research"
+      ],
+      "assistance_listings": [
+        "81.087"
+      ],
+      "status": "provisional"
+    },
+    {
+      "topic_id": "TOP-0002",
+      "name": "Energy efficiency and conservation research",
+      "aliases": [
+        "energy efficiency",
+        "conservation research"
+      ],
+      "assistance_listings": [
+        "81.086"
+      ],
+      "status": "provisional"
+    },
+    {
+      "topic_id": "TOP-0003",
+      "name": "Low-income weatherization and state energy programs",
+      "aliases": [
+        "weatherization",
+        "state energy program"
+      ],
+      "assistance_listings": [
+        "81.041",
+        "81.042"
+      ],
+      "status": "provisional"
+    },
+    {
+      "topic_id": "TOP-0004",
+      "name": "Electricity grid research and reliability",
+      "aliases": [
+        "electric grid",
+        "grid reliability",
+        "electricity delivery"
+      ],
+      "assistance_listings": [
+        "81.122"
+      ],
+      "status": "provisional"
+    },
+    {
+      "topic_id": "TOP-0005",
+      "name": "Nuclear energy research and development",
+      "aliases": [
+        "nuclear energy",
+        "nuclear power research"
+      ],
+      "assistance_listings": [
+        "81.121"
+      ],
+      "status": "provisional"
+    },
+    {
+      "topic_id": "TOP-0006",
+      "name": "Highway construction",
+      "aliases": [
+        "highways",
+        "roads and bridges",
+        "federal-aid highways"
+      ],
+      "assistance_listings": [
+        "20.205"
+      ],
+      "status": "provisional"
+    },
+    {
+      "topic_id": "TOP-0007",
+      "name": "Public transit",
+      "aliases": [
+        "transit",
+        "public transportation",
+        "bus and rail"
+      ],
+      "assistance_listings": [
+        "20.500",
+        "20.507"
+      ],
+      "status": "provisional"
+    },
+    {
+      "topic_id": "TOP-0008",
+      "name": "Airport infrastructure",
+      "aliases": [
+        "airports",
+        "airport improvement"
+      ],
+      "assistance_listings": [
+        "20.106"
+      ],
+      "status": "provisional"
+    },
+    {
+      "topic_id": "TOP-0009",
+      "name": "Highway safety grants",
+      "aliases": [
+        "traffic safety",
+        "highway safety"
+      ],
+      "assistance_listings": [
+        "20.600",
+        "20.616"
+      ],
+      "status": "provisional"
+    },
+    {
+      "topic_id": "TOP-0010",
+      "name": "Community health centers",
+      "aliases": [
+        "health centers",
+        "community health centers",
+        "FQHC"
+      ],
+      "assistance_listings": [
+        "93.224"
+      ],
+      "status": "provisional"
+    },
+    {
+      "topic_id": "TOP-0011",
+      "name": "Cancer research grants",
+      "aliases": [
+        "cancer research",
+        "NCI grants"
+      ],
+      "assistance_listings": [
+        "93.393",
+        "93.394",
+        "93.395",
+        "93.396",
+        "93.399"
+      ],
+      "status": "provisional"
+    },
+    {
+      "topic_id": "TOP-0012",
+      "name": "Substance use prevention and treatment",
+      "aliases": [
+        "substance abuse block grant",
+        "addiction treatment",
+        "substance use"
+      ],
+      "assistance_listings": [
+        "93.959"
+      ],
+      "status": "provisional"
+    }
+  ]
+}
