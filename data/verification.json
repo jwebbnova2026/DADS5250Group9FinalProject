@@ -1,5 +1,5 @@
 {
-  "checked_at_utc": "2026-12-15T00:10:28+00:00",
+  "checked_at_utc": "2026-12-15T03:15:21+00:00",
   "extract_file": "dwsrf_fy2022_fy2023_transactions.csv",
   "extract_sha256": "a120c9ffdf5f35b3309a5cef455293840a04343e25abccc8a6975e8a5112294c",
   "method": "Compared app.data totals, an independent csv re-sum, and USAspending /search/spending_over_time/ (group=fiscal_year) plus /search/spending_by_transaction_count/, same Assistance Listing and fiscal-year date range.",

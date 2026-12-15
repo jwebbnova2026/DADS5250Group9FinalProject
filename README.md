@@ -27,7 +27,7 @@ The rules for fiscal years, negative amounts, duplicates and "verified" are writ
 | FY2022 (Oct 1, 2021 – Sep 30, 2022) | **$3,139,360,952.00** | 203 | 6 |
 | FY2023 (Oct 1, 2022 – Sep 30, 2023) | **$5,733,901,617.00** | 378 | 2 |
 
-**How these were verified** (`scripts/verify_totals.py`, run 2026-12-15 00:10 UTC, result in `data/verification.json`): for each year, three numbers matched to the cent, and the row counts matched too. They were the app's total, a separate plain re-sum of the CSV, and USAspending's own aggregate (`/api/v2/search/spending_over_time/`, grouped by fiscal year, same filters). USAspending's transaction-count endpoint gave the same row counts. The app labels a year "verified" only when this check exists for the exact file loaded (same SHA-256). Any other file, including test data, is shown as unverified with the reason.
+**How these were verified** (`scripts/verify_totals.py`, first run 2026-12-15 00:10 UTC and re-run at 03:15 UTC with the same result, in `data/verification.json`): for each year, three numbers matched to the cent, and the row counts matched too. They were the app's total, a separate plain re-sum of the CSV, and USAspending's own aggregate (`/api/v2/search/spending_over_time/`, grouped by fiscal year, same filters). USAspending's transaction-count endpoint gave the same row counts. The app labels a year "verified" only when this check exists for the exact file loaded (same SHA-256). Any other file, including test data, is shown as unverified with the reason.
 
 ## Setup and launch (Windows PowerShell)
 
@@ -60,7 +60,7 @@ API documentation is at http://localhost:8000/docs.
 
 ## Paid model runs (optional)
 
-1. Put a key in `.env`: `OPENAI_API_KEY=...`. `OPENAI_MODEL` defaults to `gpt-5-mini`. The model must support tool calling and JSON-schema structured output.
+1. Put a key in `.env`: `OPENAI_API_KEY=...`. `OPENAI_MODEL` defaults to `gpt-5.4-mini`. The model must support tool calling and JSON-schema structured output.
 2. In the app, redeem the invite code from `.env` (`INVITE_CODE`). Only invited accounts use the model; everyone else gets the free offline interpreter.
 3. Cost guards: each question makes at most `MAX_MODEL_CALLS_PER_RUN` (4) model calls, and the whole project makes at most `MODEL_RUNS_PER_DAY` (40) model runs per UTC day. When the limit is used up, questions are still answered offline. Invited users have no per-account quota.
 
@@ -74,7 +74,7 @@ python -m pytest -m live -s
 python scripts/compare_modes.py --model
 ```
 
-`-m live` makes one paid model run and re-runs the USAspending check, which rewrites `data/verification.json`. `compare_modes.py --model` makes 8 paid runs, one per question.
+`-m live` makes one paid model run and re-runs the USAspending check, which rewrites `data/verification.json`. `compare_modes.py --model` makes 10 paid runs, one per question.
 
 ## Refreshing the data
 

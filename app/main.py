@@ -27,7 +27,7 @@ ROOT = Path(__file__).resolve().parents[1]
 @dataclass
 class Settings:
     openai_api_key: str = ""
-    openai_model: str = "gpt-5-mini"
+    openai_model: str = "gpt-5.4-mini"
     demo_accounts: dict[str, str] = field(default_factory=dict)
     invite_code: str = ""
     max_model_calls_per_run: int = 4
@@ -46,7 +46,7 @@ class Settings:
         db = os.getenv("DB_PATH", "var/app.db")
         return cls(
             openai_api_key=os.getenv("OPENAI_API_KEY", "").strip(),
-            openai_model=os.getenv("OPENAI_MODEL", "gpt-5-mini").strip(),
+            openai_model=os.getenv("OPENAI_MODEL", "gpt-5.4-mini").strip(),
             demo_accounts=accounts,
             invite_code=os.getenv("INVITE_CODE", "").strip(),
             max_model_calls_per_run=int(os.getenv("MAX_MODEL_CALLS_PER_RUN", "4")),

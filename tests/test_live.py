@@ -22,7 +22,7 @@ REF_Q = "How much did the federal government obligate for the Drinking Water Sta
 
 @pytest.mark.skipif(not os.getenv("OPENAI_API_KEY"), reason="OPENAI_API_KEY not set in .env")
 def test_reference_question_with_real_model():
-    client = assistant.OpenAIClient(os.environ["OPENAI_API_KEY"], os.getenv("OPENAI_MODEL", "gpt-5-mini"))
+    client = assistant.OpenAIClient(os.environ["OPENAI_API_KEY"], os.getenv("OPENAI_MODEL", "gpt-5.4-mini"))
     model = assistant.CappedModel(client, int(os.getenv("MAX_MODEL_CALLS_PER_RUN", "4")))
     r = assistant.run_question(REF_Q, data.default_dataset(), model)
     print("\nANSWER:", r["answer"], "\nEVIDENCE BY:", r["evidence_by"], "\nCALLS:", model.calls)

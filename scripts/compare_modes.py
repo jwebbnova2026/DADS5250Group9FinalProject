@@ -50,7 +50,7 @@ def main() -> None:
         print(f"\n[{kind}] {q}")
         print("  offline:", summarize(assistant.run_question(q, ds)))
         if use_model:
-            client = assistant.OpenAIClient(os.environ["OPENAI_API_KEY"], os.getenv("OPENAI_MODEL", "gpt-5-mini"))
+            client = assistant.OpenAIClient(os.environ["OPENAI_API_KEY"], os.getenv("OPENAI_MODEL", "gpt-5.4-mini"))
             model = assistant.CappedModel(client, int(os.getenv("MAX_MODEL_CALLS_PER_RUN", "4")))
             r = assistant.run_question(q, ds, model)
             print("  model:  ", summarize(r), f"[{model.calls} calls]")
