@@ -34,7 +34,7 @@ The rules for fiscal years, negative amounts, duplicates and "verified" are writ
 Needs Python 3.11 or newer (tested on 3.14.6) and Git. From a clean checkout:
 
 ```powershell
-git clone https://github.com/<org>/DADS5250Group9FinalProject.git
+git clone https://github.com/jwebbnova2026/DADS5250Group9FinalProject.git
 cd DADS5250Group9FinalProject
 git checkout v2_initial
 python -m venv .venv
@@ -47,7 +47,7 @@ uvicorn app.main:create_app --factory --port 8000
 
 On macOS or Linux, use `source .venv/bin/activate` and `cp .env.example .env` for those two steps.
 
-`python -m pytest` runs 59 offline tests in a few seconds. Tests never call the network or the model; live checks are marked `live` and skipped.
+`python -m pytest` runs 74 offline tests in a few seconds. Tests never call the network or the model; live checks are marked `live` and skipped.
 
 ## Try it
 

@@ -93,7 +93,29 @@ def test_check_that_disagrees_is_explained(make_dataset, tmp_path):
     rows = [row("K1", "2022-03-01", "100.00")]
     ds = make_dataset(rows, verification=None)
     ver = {"extract_sha256": ds.extract_sha256, "checked_at_utc": "2026-12-15",
-           "years": {"2022": {"usaspending_total": "999.00"}}}
+           "years": {"2022": {"usaspending_total": "999.00", "usaspending_rows": 1, "match": True}}}
     ds = make_dataset(rows, verification=ver)
     s = data.year_summary(ds, 2022)
     assert s["verified"] is False and "differs from the USAspending aggregate (999.00)" in s["verification_note"]
+
+
+def _real_with_check(tmp_path, **changes):
+    """The real extract with a doctored copy of its verification record (Astra review, P2)."""
+    import json
+    import shutil
+    ver = json.loads(data.VERIFICATION.read_text(encoding="utf-8"))
+    ver["years"]["2022"].update(changes)
+    path = tmp_path / "verification.json"
+    path.write_text(json.dumps(ver), encoding="utf-8")
+    return data.load_dataset(verification_path=path)
+
+
+def test_failed_recorded_check_is_not_verified(tmp_path):
+    s = data.year_summary(_real_with_check(tmp_path, match=False), 2022)
+    assert s["verified"] is False and "did not pass" in s["verification_note"]
+
+
+def test_row_count_mismatch_is_not_verified_even_when_total_matches(tmp_path):
+    s = data.year_summary(_real_with_check(tmp_path, usaspending_rows=204), 2022)
+    assert s["total"] == REFERENCE[2022][0]  # same dollars...
+    assert s["verified"] is False and "203 transactions but USAspending reported 204" in s["verification_note"]

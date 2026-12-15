@@ -94,7 +94,9 @@ function chart(c) {
   return s + `</svg><div style="font-size:12px">${esc(c.y_label)}. Click a bar to check its total. ✓ = independently verified.</div>`;
 }
 async function openYear(fy) {
-  const d = await api(`/api/reports/${lastReport.report_id}/years/${fy}`);
+  let d;
+  try { d = await api(`/api/reports/${lastReport.report_id}/years/${fy}`); }
+  catch (e) { $("detail").innerHTML = `<p class="bad">Cannot open FY${fy}: ${esc(e.message)}</p>`; return; }
   let h = `<h2>${esc(d.label)}: ${d.row_count} transactions</h2>
     <p>Reported total <b>${esc(d.reported_total_display)}</b> · sum of rows below <b>${esc(d.rows_sum_display)}</b> ·
     <span class="${d.reconciles ? "ok" : "bad"}">${d.reconciles ? "reconciles" : "DOES NOT reconcile"}</span><br>

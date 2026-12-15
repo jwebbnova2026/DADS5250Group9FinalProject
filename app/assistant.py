@@ -47,6 +47,7 @@ class Interpretation(BaseModel):
     measure: Literal["obligations", "outlays", "unclear"]
     fiscal_years: list[int]
     year_basis: Literal["fiscal", "calendar", "unclear", "none"]
+    unsupported_filters: list[str]  # e.g. "state: California"; this version has nationwide totals only
     clarification_question: str
     reason: str
 
@@ -95,38 +96,58 @@ def offline_interpret(question: str) -> Interpretation:
 
     if re.search(r"outlay|paid out|disburse|expenditure", t):
         measure = "outlays"
-    elif re.search(r"obligat|awarded|committed", t):
+    elif re.search(r"obligat|awarded|commit", t):
         measure = "obligations"
     else:
         measure = "unclear"
 
-    years: list[int] = []
-    fy_hits = re.findall(r"\bfy\s?'?(\d{4}|\d{2})\b|\bfiscal(?: year)?s?\s+(\d{4})\b", t)
-    for a, b in fy_hits:
-        y = int(a or b)
-        years.append(y + 2000 if y < 100 else y)
-    rng = re.search(r"\bfy\s?(\d{4})\s*(?:to|through|-|–)\s*(?:fy\s?)?(\d{4})\b", t)
-    if rng:
-        years.extend(range(int(rng.group(1)), int(rng.group(2)) + 1))
-    bare = [int(y) for y in re.findall(r"\b(20\d{2}|19\d{2})\b", t)]
+    # Every year mentioned is collected, so an unsupported year is never silently dropped.
+    years = extract_years(t)
     if "calendar" in t:
-        basis, years = "calendar", bare
-    elif years or "fiscal" in t:
+        basis = "calendar"
+    elif years and re.search(r"\bfy|fiscal", t):
         basis = "fiscal"
-        years = years or bare
-    elif bare:
-        basis, years = "unclear", bare
-    elif re.search(r"last year|this year|next year|recent", t):
+    elif years or re.search(r"last year|this year|next year|recent", t):
         basis = "unclear"
     else:
         basis = "none"
-    years = sorted(set(years))
     status, reason = "answerable", ""
     if topic == "none" and not re.search(r"spend|spent|obligat|fund|grant|money|budget|outlay|cost|award|dollar", t):
         status, reason = "unsupported", "That question is not about federal spending."
     return Interpretation(status=status, topic=topic, other_topic_name=other or "",
                           measure=measure, fiscal_years=years, year_basis=basis,
+                          unsupported_filters=find_filters(t),
                           clarification_question="", reason=reason)
+
+
+def extract_years(t: str) -> list[int]:
+    """All years in the text: 2022, FY2022, FY22, fiscal '22, and ranges such as FY2019 to FY2021."""
+    years = {int(y) for y in re.findall(r"(?<!\d)((?:19|20)\d{2})(?!\d)", t)}
+    years |= {2000 + int(y) for y in re.findall(r"\bfy\s?'?(\d{2})(?!\d)", t)}
+    years |= {2000 + int(y) for y in re.findall(r"'(\d{2})(?!\d)", t)}
+    for a, b in re.findall(r"((?:19|20)\d{2})\s*(?:to|through|thru|-|–)\s*(?:fy\s?)?((?:19|20)\d{2})", t):
+        lo, hi = sorted((int(a), int(b)))
+        if hi - lo <= 30:
+            years |= set(range(lo, hi + 1))
+    return sorted(years)
+
+
+STATES = ["alabama", "alaska", "arizona", "arkansas", "california", "colorado", "connecticut", "delaware",
+          "florida", "georgia", "hawaii", "idaho", "illinois", "indiana", "iowa", "kansas", "kentucky",
+          "louisiana", "maine", "maryland", "massachusetts", "michigan", "minnesota", "mississippi", "missouri",
+          "montana", "nebraska", "nevada", "new hampshire", "new jersey", "new mexico", "new york",
+          "north carolina", "north dakota", "ohio", "oklahoma", "oregon", "pennsylvania", "rhode island",
+          "south carolina", "south dakota", "tennessee", "texas", "utah", "vermont", "virginia", "washington",
+          "west virginia", "wisconsin", "wyoming", "district of columbia", "puerto rico", "guam"]
+BREAKDOWNS = r"\b(by state|per state|each state|which states?|by recipient|recipients?|county|counties|city|cities|tribes?|tribal|congressional district|zip code|by month|per month|monthly|quarterly)\b"
+
+
+def find_filters(t: str) -> list[str]:
+    """Filters or breakdowns the question asks for. This version answers nationwide yearly totals only."""
+    t = re.sub(r"state revolving funds?", " ", t)  # the program name contains "state"
+    found = [f"state: {s.title()}" for s in STATES if re.search(rf"\b{s}\b", t)]
+    found += [f"breakdown: {m}" for m in sorted(set(re.findall(BREAKDOWNS, t)))]
+    return found
 
 
 @dataclass
@@ -146,6 +167,9 @@ def decide(i: Interpretation, coverage: tuple[int, ...], model_text_ok=lambda s:
     if i.topic == "other":
         name = i.other_topic_name or "that program"
         return Decision("unsupported", message=f"{name} is not in the loaded data. {scope}")
+    if i.unsupported_filters:
+        what = "; ".join(i.unsupported_filters)
+        return Decision("unsupported", message=f"This version reports nationwide yearly totals only, so it cannot apply this filter or breakdown ({what}). {scope}")
     if i.measure == "outlays":
         return Decision("unsupported", message="The extract records obligations (commitments to pay), not outlays (payments), so it cannot answer questions about outlays. " + scope)
     if i.year_basis == "calendar":
@@ -175,7 +199,7 @@ def decide(i: Interpretation, coverage: tuple[int, ...], model_text_ok=lambda s:
 TOOLS = [
     {"type": "function", "function": {
         "name": "get_fiscal_year_totals",
-        "description": "Obligation totals for DWSRF (66.468) by federal fiscal year, from the dated USAspending extract. Returns placeholders, transaction counts as placeholders, direction of change, and whether each total was independently verified.",
+        "description": "Obligation totals for DWSRF (66.468) by federal fiscal year, from the dated USAspending extract. Returns a fact placeholder per year (amount, year and citation together), the direction of change, and whether each total was independently verified.",
         "parameters": {"type": "object", "additionalProperties": False, "required": ["fiscal_years"],
                        "properties": {"fiscal_years": {"type": "array", "items": {"type": "integer"}}}}}},
     {"type": "function", "function": {
@@ -194,8 +218,7 @@ def run_tool(name: str, args: dict, ds: data.Dataset, allowed: list[int]) -> dic
     if name == "get_fiscal_year_totals":
         sums = {y: data.year_summary(ds, y) for y in years}
         out = {"years": [{
-            "fiscal_year": y, "total": f"{{total:FY{y}}}", "cite": f"{{cite:FY{y}}}",
-            "transactions": f"{{rows:FY{y}}}", "verified": sums[y]["verified"],
+            "fiscal_year": y, "fact": f"{{fact:FY{y}}}", "verified": sums[y]["verified"],
             "verification_note": "verified against USAspending" if sums[y]["verified"] else "NOT verified",
         } for y in years]}
         if len(years) >= 2:
@@ -210,27 +233,36 @@ def run_tool(name: str, args: dict, ds: data.Dataset, allowed: list[int]) -> dic
             "source": f"{src.get('publisher')}, bulk transaction download retrieved {src.get('retrieved_at_utc', '')[:10]}",
             "coverage": f"action dates {src.get('coverage_start')} to {src.get('coverage_end')}",
             "measure": "obligations only; negative transactions are deobligations and reduce the total",
-            "deobligations": {f"FY{y}": f"{{neg:FY{y}}}" for y in years},
-            "problems": {f"FY{y}": data.year_summary(ds, y)["problems"] for y in years},
+            "includes_deobligations": {f"FY{y}": data.year_summary(ds, y)["negative_rows"] > 0 for y in years},
+            "has_data_problems": {f"FY{y}": bool(data.year_summary(ds, y)["problems"]) for y in years},
         }
     return {"error": f"unknown tool {name}"}
 
 
 # ---------------------------------------------------------------- placeholders and validation
+#
+# The model never places an amount, a year label or a citation by itself. It can only
+# insert {fact:FY2022}, which Python renders as one unit: "$3,139,360,952.00 in FY2022 [1]",
+# and {change:FY2022-FY2023}. So an amount can never be attached to the wrong year.
 
-PLACEHOLDER = re.compile(r"\{(total|cite|rows|neg):FY(\d{4})\}|\{change:FY(\d{4})-FY(\d{4})\}")
+PLACEHOLDER = re.compile(r"\{fact:FY(\d{4})\}|\{change:FY(\d{4})-FY(\d{4})\}")
 NUMBER_WORDS = re.compile(
     r"\b(zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|twenty|thirty|forty|fifty|"
     r"hundred|thousand|million|billion|trillion|percent|half|double[sd]?|doubling|triple[sd]?|twice|thrice)\b", re.I)
 
 
-def figure_problems(text: str, allowed_years: list[int], strict_years: bool = True) -> list[str]:
+def figure_problems(text: str, allowed_years: list[int], years_in_text: bool = False) -> list[str]:
     """Reasons a model-written text may not be shown. Empty list means it passes.
 
-    After removing placeholders, the only digits allowed are four-digit years
-    (fiscal-year labels). In answers, those years must be ones we answered.
+    Answers (years_in_text=False): no digits at all outside placeholders, so no year label
+    can be put next to the wrong fact. Clarifying questions (years_in_text=True): four-digit
+    years are allowed, any other figure is not.
     """
     problems = []
+    for y1, a, b in PLACEHOLDER.findall(text):
+        for y in ([y1] if y1 else [a, b]):
+            if int(y) not in allowed_years:
+                problems.append(f"placeholder for FY{y}, which was not answered")
     bare = PLACEHOLDER.sub(" ", text)
     for m in re.finditer(r"\{[^}]*\}", bare):
         problems.append(f"unknown placeholder {m.group(0)}")
@@ -238,39 +270,37 @@ def figure_problems(text: str, allowed_years: list[int], strict_years: bool = Tr
     for m in re.finditer(r"(?:FY\s?)?\d+(?:[,.]\d+)*", bare):
         tok = m.group(0)
         digits = re.sub(r"\D", "", tok)
-        is_year = len(digits) == 4 and digits.isdigit() and tok.replace("FY", "").strip() == digits
-        if not is_year:
-            problems.append(f"figure not produced by code: '{tok}'")
-        elif strict_years and int(digits) not in allowed_years:
-            problems.append(f"year {digits} was not part of the answer")
+        is_year = len(digits) == 4 and tok.replace("FY", "").strip() == digits
+        if is_year and years_in_text:
+            continue
+        problems.append(f"year label outside a fact placeholder: '{tok}'" if is_year
+                        else f"figure not produced by code: '{tok}'")
     if "$" in bare or "%" in bare:
         problems.append("currency or percent sign outside a placeholder")
     for m in NUMBER_WORDS.finditer(bare):
         problems.append(f"number word '{m.group(0)}'")
-    for kind, y1, a, b in PLACEHOLDER.findall(text):
-        for y in ([y1] if y1 else [a, b]):
-            if int(y) not in allowed_years:
-                problems.append(f"placeholder for FY{y}, which was not answered")
     return problems
 
 
-def missing_citations(text: str, years: list[int]) -> list[str]:
-    return [f"FY{y} total or citation missing" for y in years
-            if f"{{total:FY{y}}}" not in text or f"{{cite:FY{y}}}" not in text]
+def missing_facts(text: str, years: list[int]) -> list[str]:
+    return [f"FY{y} fact missing" for y in years if f"{{fact:FY{y}}}" not in text]
+
+
+def verification_suffix(years: list[int], ds: data.Dataset) -> str:
+    """Added by code to every answer, model-written or not."""
+    unverified = [f"FY{y}" for y in years if not data.year_summary(ds, y)["verified"]]
+    return f" Not independently verified: {', '.join(unverified)}." if unverified else ""
 
 
 def template_answer(years: list[int], ds: data.Dataset) -> str:
     """Fixed wording used offline and whenever model text is rejected."""
-    parts = [f"{{total:FY{y}}} in FY{y} {{cite:FY{y}}}" for y in years]
+    parts = [f"{{fact:FY{y}}}" for y in years]
     joined = parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1]
     text = f"Federal obligations for the {TOPIC_NAME}, Assistance Listing 66.468, were {joined}."
     if len(years) >= 2:
-        text += f" The change from FY{years[0]} to FY{years[-1]} was {{change:FY{years[0]}-FY{years[-1]}}}."
+        text += f" The change was {{change:FY{years[0]}-FY{years[-1]}}}."
     if any(data.year_summary(ds, y)["negative_rows"] for y in years):
         text += " Totals are net of deobligations (negative transactions), which are included."
-    unverified = [f"FY{y}" for y in years if not data.year_summary(ds, y)["verified"]]
-    if unverified:
-        text += f" Not independently verified: {', '.join(unverified)}."
     return text
 
 
@@ -278,19 +308,17 @@ def render(text: str, ds: data.Dataset, years: list[int]) -> str:
     cite_no = {y: n for n, y in enumerate(years, start=1)}
 
     def sub(m: re.Match) -> str:
-        kind, y = m.group(1), m.group(2)
-        if kind is None:  # change
-            a, b = data.year_summary(ds, int(m.group(3))), data.year_summary(ds, int(m.group(4)))
-            diff = b["total"] - a["total"]
-            s = ("+" if diff >= 0 else "") + data.money(diff)
-            if a["total"] != 0:
-                pct = (diff / a["total"] * 100).quantize(Decimal("0.1"))
-                s += f" ({'+' if pct >= 0 else ''}{pct}%)"
-            return s
-        y = int(y)
-        summary = data.year_summary(ds, y)
-        return {"total": data.money(summary["total"]), "cite": f"[{cite_no[y]}]",
-                "rows": str(summary["row_count"]), "neg": str(summary["negative_rows"])}[kind]
+        if m.group(1):  # fact: amount, year and citation always together
+            y = int(m.group(1))
+            return f"{data.money(data.year_summary(ds, y)['total'])} in FY{y} [{cite_no[y]}]"
+        fa, fb = int(m.group(2)), int(m.group(3))
+        a, b = data.year_summary(ds, fa), data.year_summary(ds, fb)
+        diff = b["total"] - a["total"]
+        s = ("+" if diff >= 0 else "") + data.money(diff)
+        if a["total"] != 0:
+            pct = (diff / a["total"] * 100).quantize(Decimal("0.1"))
+            s += f" ({'+' if pct >= 0 else ''}{pct}%)"
+        return f"{s} from FY{fa} to FY{fb}"
 
     return re.sub(r"\s+", " ", PLACEHOLDER.sub(sub, text)).strip()
 
@@ -355,7 +383,7 @@ def run_question(question: str, ds: data.Dataset, model: CappedModel | None = No
         combined = f"{prior_question} {question}"
     else:
         full_q = combined = question
-    clar_ok = lambda s: not figure_problems(s, list(range(1990, 2100)), strict_years=False)  # noqa: E731
+    clar_ok = lambda s: not figure_problems(s, [], years_in_text=True)  # noqa: E731
 
     # 1. interpret
     interp = None
@@ -413,7 +441,7 @@ def run_question(question: str, ds: data.Dataset, model: CappedModel | None = No
             trace.append({"step": "write", "by": "model", "rejected": str(e)})
             text = None
         if text is not None:
-            problems = figure_problems(text, years) + missing_citations(text, years)
+            problems = figure_problems(text, years) + missing_facts(text, years)
             trace.append({"step": "validate", "by": "code", "model_text": text,
                           "accepted": not problems, "problems": problems})
             if problems:
@@ -427,6 +455,7 @@ def run_question(question: str, ds: data.Dataset, model: CappedModel | None = No
     if used_template:
         text = template_answer(years, ds)
         trace.append({"step": "write", "by": "code", "template": True})
+    text += verification_suffix(years, ds)
 
     # 5. render
     return {"status": "answered", "message": "", "years": years, "combined_question": combined,

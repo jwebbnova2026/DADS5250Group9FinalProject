@@ -223,6 +223,7 @@ def create_app(settings: Settings | None = None, dataset: data.Dataset | None = 
 
         report = build_report(body.question.strip(), result, ds, mode, note)
         report["follows_up"] = body.follow_up_to
+        report["source_current"] = True
         rid = store.save_report(user["username"], report)
         for c in report["citations"]:
             c["detail_path"] = c["detail_path"].replace("{report_id}", rid)
@@ -238,6 +239,7 @@ def create_app(settings: Settings | None = None, dataset: data.Dataset | None = 
         report = store.get_report(report_id, user["username"])
         if not report:
             raise HTTPException(404, "No such report for this account.")
+        report["source_current"] = report["source"].get("extract_sha256") == ds.extract_sha256
         return report
 
     @app.get("/api/reports/{report_id}/years/{fiscal_year}")
@@ -246,6 +248,10 @@ def create_app(settings: Settings | None = None, dataset: data.Dataset | None = 
         report = store.get_report(report_id, user["username"])
         if not report:
             raise HTTPException(404, "No such report for this account.")
+        if report["source"].get("extract_sha256") != ds.extract_sha256:
+            # The rows behind an old answer are only those of the extract it was computed from.
+            raise HTTPException(409, "Source extract changed since this report was created, so its transactions "
+                                     "can no longer be shown. Ask the question again to answer from the current extract.")
         shown = next((y for y in report["years"] if y["fiscal_year"] == fiscal_year), None)
         if not shown:
             raise HTTPException(404, f"FY{fiscal_year} is not part of this report.")

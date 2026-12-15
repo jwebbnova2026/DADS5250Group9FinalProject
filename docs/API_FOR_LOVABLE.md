@@ -6,7 +6,7 @@ Owner of the frontend: Adam. Owner of the backend: John. The backend runs on the
 - Never put keys in Lovable. The OpenAI key and the invite code live only in the backend `.env`. The user types the invite code; the frontend just forwards it.
 - Show figures exactly as the API returns them. Use `total_display` for text and `value` only to size chart bars. Do not round, add or re-compute.
 - Send `Authorization: Bearer <token>` on every call after sign-in. Bearer tokens, not cookies.
-- Errors come back as `{"detail": "..."}` with 401 (not signed in), 403 (bad invite code), 404 (not found, including another account's report) or 422 (empty question). Show `detail` to the user.
+- Errors come back as `{"detail": "..."}` with 401 (not signed in), 403 (bad invite code), 404 (not found, including another account's report), 409 (an old report's source extract has since changed) or 422 (empty question). Show `detail` to the user.
 
 ## Screens and the calls they need
 
@@ -18,7 +18,7 @@ Owner of the frontend: Adam. Owner of the backend: John. The backend runs on the
 | Topic card | `GET /api/topic` → `{"name","reference_question","source":{...}}` (no sign-in needed) | Show the program name, coverage and retrieval date. Pre-fill the question box with `reference_question`. |
 | Ask | `POST /api/ask` `{"question", "follow_up_to"?: report_id, "use_model"?: true}` → report | See "Report" below. May take 5–20 s in model mode, so show a spinner. |
 | History | `GET /api/reports` → `{"reports":[{"report_id","created_at","question","status"}]}` | Only the signed-in account's reports. |
-| Open old report | `GET /api/reports/{report_id}` → report | |
+| Open old report | `GET /api/reports/{report_id}` → report, plus `source_current` | If `source_current` is false, the data file changed after this report was made: show a notice and offer "Ask again". Its year details return 409. |
 | Verify a year | `GET /api/reports/{report_id}/years/{fiscal_year}` → year detail | Call when the user clicks a bar or a citation. Path is given in `citations[].detail_path`. |
 | Sign out | `POST /api/logout` | |
 
@@ -37,7 +37,7 @@ Each bar has `verified`. Mark verified bars with ✓ and say "verified against U
 
 Show: `reported_total_display`, `rows_sum_display`, a green "reconciles" badge if `reconciles` is true (red otherwise), `verification_note`, `negative_rows`, any `problems`, and a table of `rows` with columns `action_date`, `transaction_key` (link to `award_url`), `recipient`, `state`, `modification`, `obligation` (string with sign, so negative values are deobligations; colour them red). FY2022 has 203 rows and FY2023 has 378, so a scrollable table or pagination in the UI is fine.
 
-## One working example (recorded from the running backend, 2026-12-15)
+## One working example (recorded from the running backend, 2026-12-15; answer and note wording updated after the review fixes)
 
 ```http
 POST /api/login
@@ -55,7 +55,7 @@ Authorization: Bearer 6q9w...Uff8
 {
   "report_id": "ec0b491c82c14d4e",
   "status": "answered",
-  "answer": "Federal obligations for the Drinking Water State Revolving Fund (DWSRF), Assistance Listing 66.468, were $3,139,360,952.00 in FY2022 [1] and $5,733,901,617.00 in FY2023 [2]. The change from FY2022 to FY2023 was +$2,594,540,665.00 (+82.6%). Totals are net of deobligations (negative transactions), which are included.",
+  "answer": "Federal obligations for the Drinking Water State Revolving Fund (DWSRF), Assistance Listing 66.468, were $3,139,360,952.00 in FY2022 [1] and $5,733,901,617.00 in FY2023 [2]. The change was +$2,594,540,665.00 (+82.6%) from FY2022 to FY2023. Totals are net of deobligations (negative transactions), which are included.",
   "clarification_question": null,
   "unsupported_reason": null,
   "mode": "offline",
@@ -63,7 +63,7 @@ Authorization: Bearer 6q9w...Uff8
   "years": [
     {"fiscal_year": 2022, "label": "FY2022", "total": "3139360952.00", "total_display": "$3,139,360,952.00",
      "row_count": 203, "negative_rows": 6, "verified": true,
-     "verification_note": "Matches the USAspending spending_over_time total for FY2022 to the cent, checked 2026-12-15T00:10:28+00:00.",
+     "verification_note": "Matches the USAspending spending_over_time total (to the cent) and transaction count for FY2022, checked 2026-12-15T00:10:28+00:00.",
      "problems": [], "citation_id": 1},
     {"fiscal_year": 2023, "label": "FY2023", "total": "5733901617.00", "total_display": "$5,733,901,617.00",
      "row_count": 378, "negative_rows": 2, "verified": true, "...": "..."}
@@ -94,7 +94,7 @@ Authorization: Bearer 6q9w...Uff8
   "reported_total": "3139360952.00", "reported_total_display": "$3,139,360,952.00",
   "rows_sum": "3139360952.00", "rows_sum_display": "$3,139,360,952.00",
   "reconciles": true, "row_count": 203, "negative_rows": 6, "verified": true,
-  "verification_note": "Matches the USAspending spending_over_time total for FY2022 to the cent, checked 2026-12-15T00:10:28+00:00.",
+  "verification_note": "Matches the USAspending spending_over_time total (to the cent) and transaction count for FY2022, checked 2026-12-15T00:10:28+00:00.",
   "problems": [],
   "rows": [
     {"transaction_key": "6800_98T10701_-NONE-_66.468_2", "award_key": "ASST_NON_98T10701_068", "award_id": "98T10701",

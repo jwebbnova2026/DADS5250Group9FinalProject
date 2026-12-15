@@ -118,3 +118,20 @@ def test_browser_preflight_from_lovable_to_localhost_is_allowed(make_client):
         "Access-Control-Request-Private-Network": "true"})
     assert r.status_code == 200
     assert r.headers["access-control-allow-private-network"] == "true"
+
+
+def test_old_report_does_not_open_a_changed_extract(make_client, make_dataset):
+    """Astra review P2: a replacement transaction ID with the same amount must not pass as the cited row."""
+    from tests.conftest import row
+    original = make_dataset([row("ORIGINAL-KEY", "2022-03-01", "100.00")])
+    c1 = make_client(dataset=original)
+    h = login(c1)
+    rid = ask(c1, h, "DWSRF obligations in FY2022")["report_id"]
+    assert c1.get(f"/api/reports/{rid}/years/2022", headers=h).json()["rows"][0]["transaction_key"] == "ORIGINAL-KEY"
+
+    replaced = make_dataset([row("REPLACEMENT-KEY", "2022-03-01", "100.00")])
+    c2 = make_client(dataset=replaced)  # same SQLite file, new extract
+    h2 = login(c2)
+    detail = c2.get(f"/api/reports/{rid}/years/2022", headers=h2)
+    assert detail.status_code == 409 and "Source extract changed" in detail.json()["detail"]
+    assert c2.get(f"/api/reports/{rid}", headers=h2).json()["source_current"] is False

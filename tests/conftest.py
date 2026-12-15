@@ -88,7 +88,8 @@ class FakeModel:
 
 def interp(**overrides) -> dict:
     base = {"status": "answerable", "topic": "dwsrf", "other_topic_name": "", "measure": "obligations",
-            "fiscal_years": [2022, 2023], "year_basis": "fiscal", "clarification_question": "", "reason": ""}
+            "fiscal_years": [2022, 2023], "year_basis": "fiscal", "unsupported_filters": [],
+            "clarification_question": "", "reason": ""}
     base.update(overrides)
     return {"content": json.dumps(base), "tool_calls": []}
 
@@ -102,21 +103,21 @@ def final(text) -> dict:
     return {"content": text, "tool_calls": []}
 
 
-GOOD_TEXT = ("DWSRF obligations were {total:FY2022} in FY2022 {cite:FY2022} and {total:FY2023} in FY2023 "
-             "{cite:FY2023}, an increase of {change:FY2022-FY2023}. Both totals were verified against USAspending.")
+GOOD_TEXT = ("DWSRF obligations rose from {fact:FY2022} to {fact:FY2023}, "
+             "an increase of {change:FY2022-FY2023}.")
 
 
 @pytest.fixture
 def make_client(tmp_path):
     """Build an API client. `script` is a list of FakeModel responses per model run (or None)."""
 
-    def _make(key="test-key", runs_per_day=40, cap=4, scripts=None):
+    def _make(key="test-key", runs_per_day=40, cap=4, scripts=None, dataset=None):
         settings = Settings(openai_api_key=key, demo_accounts={"researcher_a": "pw-a", "researcher_b": "pw-b"},
                             invite_code="test-invite", max_model_calls_per_run=cap,
                             model_runs_per_day=runs_per_day, db_path=str(tmp_path / "test.db"))
         queue = list(scripts or [])
         factory = lambda s: FakeModel(queue.pop(0) if queue else [])  # noqa: E731
-        return TestClient(create_app(settings, model_factory=factory))
+        return TestClient(create_app(settings, dataset=dataset, model_factory=factory))
 
     return _make
 

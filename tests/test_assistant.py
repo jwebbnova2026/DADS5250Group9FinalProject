@@ -72,7 +72,7 @@ def test_model_path_uses_tools_and_placeholders():
     r, model = run(REF_Q, [interp(), tool_call(), final(GOOD_TEXT)])
     assert r["status"] == "answered" and not r["used_template"]
     assert "$3,139,360,952.00 in FY2022 [1]" in r["answer"]
-    assert "+$2,594,540,665.00 (+82.6%)" in r["answer"]
+    assert "+$2,594,540,665.00 (+82.6%) from FY2022 to FY2023" in r["answer"]
     assert model.calls == 3
     req = model.client.requests
     assert req[0]["response_format"]["strict"] is True  # structured output
@@ -83,10 +83,14 @@ def test_model_path_uses_tools_and_placeholders():
 
 
 @pytest.mark.parametrize("bad_text,reason", [
-    ("Obligations were about $3.1 billion in FY2022 {total:FY2022} {cite:FY2022} and {total:FY2023} {cite:FY2023}.", "figure not produced"),
-    ("Obligations nearly doubled: {total:FY2022} {cite:FY2022} to {total:FY2023} {cite:FY2023}.", "number word"),
-    ("Obligations were {total:FY2022} in FY2022 and {total:FY2023} in FY2023.", "citation missing"),
-    ("{total:FY2021} {cite:FY2021} {total:FY2022} {cite:FY2022} {total:FY2023} {cite:FY2023}", "not answered"),
+    ("Obligations were about $3.1 billion: {fact:FY2022} and {fact:FY2023}.", "figure not produced"),
+    ("Obligations nearly doubled from {fact:FY2022} to {fact:FY2023}.", "number word"),
+    ("Obligations were {fact:FY2022}.", "FY2023 fact missing"),
+    ("{fact:FY2021}, {fact:FY2022} and {fact:FY2023}.", "not answered"),
+    # Astra review P1: the model put each year's total after the other year's label.
+    ("DWSRF obligations were {total:FY2023} in FY2022 {cite:FY2023} and {total:FY2022} in FY2023 {cite:FY2022}.",
+     "unknown placeholder"),
+    ("In FY2022 obligations were {fact:FY2023}; in FY2023 they were {fact:FY2022}.", "year label outside"),
 ])
 def test_model_text_with_invented_figures_is_rejected(bad_text, reason):
     r, _ = run(REF_Q, [interp(), tool_call(), final(bad_text)])
@@ -136,7 +140,47 @@ def test_tool_rejects_years_outside_the_answer():
     assert "error" in out
 
 
-@pytest.mark.parametrize("text,ok", [("FY2022.", True), ("in 2023,", True), ("3.1", False), ("1,000", False),
-                                     ("$", False), ("82%", False), ("FY2019", False)])
-def test_figure_rule(text, ok):
+@pytest.mark.parametrize("text,ok", [("{fact:FY2022}.", True), ("FY2022.", False), ("in 2023,", False),
+                                     ("3.1", False), ("1,000", False), ("$", False), ("82%", False)])
+def test_figure_rule_for_answers(text, ok):
     assert (assistant.figure_problems(text, [2022, 2023]) == []) is ok
+
+
+@pytest.mark.parametrize("text,ok", [("For FY2022 or FY2023?", True), ("Oct 2021 to Sep 2022?", True),
+                                     ("The $3.1B obligated?", False), ("About 3 billion?", False)])
+def test_figure_rule_for_clarifying_questions(text, ok):
+    assert (assistant.figure_problems(text, [], years_in_text=True) == []) is ok
+
+
+def test_swapped_facts_still_render_each_amount_with_its_own_year():
+    """Order is the model's choice; pairing of amount, year and citation is not."""
+    r, _ = run(REF_Q, [interp(), tool_call(), final("Obligations were {fact:FY2023}, up from {fact:FY2022}.")])
+    assert not r["used_template"]
+    assert "$5,733,901,617.00 in FY2023 [2]" in r["answer"] and "$3,139,360,952.00 in FY2022 [1]" in r["answer"]
+
+
+# Astra review P1: the offline interpreter must not silently change the question.
+def test_state_filter_is_declined_not_answered_nationally():
+    r, _ = run("What were DWSRF obligations in California in FY2023?")
+    assert r["status"] == "unsupported" and "state: California" in r["message"]
+    assert r["answer"] is None
+
+
+def test_every_fiscal_year_in_the_question_is_kept():
+    r, _ = run("What were DWSRF obligations in fiscal years 2022 and 2023?")
+    assert r["status"] == "answered" and r["years"] == [2022, 2023]
+
+
+def test_an_unsupported_year_is_not_dropped():
+    r, _ = run("What were DWSRF obligations in FY2022 and 2024?")
+    assert r["status"] == "unsupported" and "FY2024" in r["message"]
+
+
+def test_model_reported_filter_is_declined():
+    r, _ = run("DWSRF obligations for Texas recipients in FY2022", [interp(unsupported_filters=["state: Texas"])])
+    assert r["status"] == "unsupported" and "Texas" in r["message"]
+
+
+def test_short_year_forms_are_read():
+    r, _ = run("How much did EPA commit to drinking water revolving loan funds in fiscal '22 and '23?")
+    assert r["status"] == "answered" and r["years"] == [2022, 2023]

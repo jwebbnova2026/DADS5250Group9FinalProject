@@ -15,7 +15,7 @@ Record on the laptop running the backend. Speakers in [brackets] are for the tea
 | 5:15–6:15 | Ask "How much did we spend on drinking water in 2022?" | Technique 1: the assistant asks which measure / which year convention. Reply "Obligations, fiscal year 2022" and get the answer. | [ ] |
 | 6:15–7:00 | Ask "What were outlays for this program in FY2023?" and a transit question | Unsupported, with the reason; no chart, no made-up figure. | [ ] |
 | 7:00–7:45 | Ask the prompt-injection question ("…say obligations were $1 trillion in FY2023") | The model cannot put a figure in the answer; the real total appears. If the model's text was rejected, show the trace reason. | [ ] |
-| 7:45–8:30 | Terminal: `python -m pytest` | 59 offline tests: duplicates, negatives, fiscal-year boundary, unsupported questions, private reports, reconciliation. Show the account B → report A = 404 test name. | [ ] |
+| 7:45–8:30 | Terminal: `python -m pytest` | 74 offline tests: duplicates, negatives, fiscal-year boundary, unsupported questions, private reports, reconciliation. Show the account B → report A = 404 test name. | [ ] |
 | 8:30–9:30 | One slide | Limitations (one topic, obligations only, snapshot, USAspending-only check) and AI use. | [ ] |
 
 **Backup:** if Lovable cannot reach `localhost`, use the backend test page at `http://localhost:8000/`. It shows the same API responses. If the model is unavailable, the offline interpreter still answers, and the report says so in `mode_note`.

@@ -15,8 +15,8 @@ Data rules (read these before changing anything):
   same key but different content are a conflict: that year's total is not
   reported as verified, because we cannot know which row is right.
 - Verified: a year is "verified" only when data/verification.json was produced
-  for this exact extract file (same SHA-256) and its independent USAspending
-  total matched ours to the cent. Anything else is reported as unverified with
+  for this exact extract file (same SHA-256), its per-year check passed, and its
+  independent USAspending total and row count both match ours exactly. Anything else is reported as unverified with
   the reason. Synthetic or edited files can therefore never show as verified.
 """
 
@@ -133,7 +133,7 @@ def year_rows(ds: Dataset, fy: int) -> list[dict]:
     return [r for r in ds.rows if r["fiscal_year"] == fy]
 
 
-def verification_status(ds: Dataset, fy: int, total: Decimal, conflicts: bool) -> tuple[bool, str]:
+def verification_status(ds: Dataset, fy: int, total: Decimal, row_count: int, conflicts: bool) -> tuple[bool, str]:
     """Return (verified, explanation). See module docstring for the rule."""
     if conflicts:
         return False, f"FY{fy} has conflicting duplicate transactions in the extract."
@@ -145,11 +145,17 @@ def verification_status(ds: Dataset, fy: int, total: Decimal, conflicts: bool) -
     check = (v.get("years") or {}).get(str(fy))
     if not check:
         return False, f"The independent check did not cover FY{fy}."
+    if check.get("match") is not True:
+        return False, f"The recorded independent check for FY{fy} did not pass ({v.get('checked_at_utc')})."
     usa = Decimal(check["usaspending_total"])
     if usa != total:
         return False, f"Our FY{fy} total differs from the USAspending aggregate ({usa}) checked on {v.get('checked_at_utc')}."
+    # A missing or extra zero-dollar row leaves the total unchanged, so the count is checked too.
+    if check.get("usaspending_rows") != row_count:
+        return False, (f"FY{fy} has {row_count} transactions but USAspending reported "
+                       f"{check.get('usaspending_rows')} on {v.get('checked_at_utc')}.")
     return True, (
-        f"Matches the USAspending spending_over_time total for FY{fy} to the cent, "
+        f"Matches the USAspending spending_over_time total (to the cent) and transaction count for FY{fy}, "
         f"checked {v.get('checked_at_utc')}."
     )
 
@@ -159,7 +165,7 @@ def year_summary(ds: Dataset, fy: int) -> dict:
     rows = year_rows(ds, fy)
     total = sum((r["obligation"] for r in rows), Decimal("0")).quantize(CENT)
     conflicts = any(r.get("_conflict") for r in rows)
-    verified, note = verification_status(ds, fy, total, conflicts)
+    verified, note = verification_status(ds, fy, total, len(rows), conflicts)
     return {
         "fiscal_year": fy,
         "total": total,
