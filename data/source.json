@@ -1,0 +1,44 @@
+{
+  "publisher": "USAspending.gov (U.S. Department of the Treasury)",
+  "program": "Capitalization Grants for Drinking Water State Revolving Funds",
+  "program_short": "Drinking Water State Revolving Fund (DWSRF)",
+  "assistance_listing": "66.468",
+  "awarding_agency": "Environmental Protection Agency",
+  "coverage_start": "2021-10-01",
+  "coverage_end": "2023-09-30",
+  "fiscal_years": [
+    2022,
+    2023
+  ],
+  "measure": "federal_action_obligation (signed; negative values are deobligations)",
+  "api_endpoint": "https://api.usaspending.gov/api/v2/download/transactions/",
+  "api_request": {
+    "filters": {
+      "program_numbers": [
+        "66.468"
+      ],
+      "time_period": [
+        {
+          "start_date": "2021-10-01",
+          "end_date": "2023-09-30"
+        }
+      ]
+    },
+    "file_format": "csv",
+    "limit": 500000
+  },
+  "download_file_url": "https://files.usaspending.gov/generated_downloads/PrimeTransactionsAndSubawards_2026-12-15_H00M06S10941116.zip",
+  "source_file_in_zip": "Assistance_PrimeTransactions_2026-12-15_H00M06S22_1.csv",
+  "retrieved_at_utc": "2026-12-15T00:09:20+00:00",
+  "raw_zip_sha256": "ca69fd628bb671e33020f92b1ff351ceec1779db11690af49467f1c7b86c678e",
+  "raw_csv_sha256": "3b65fa479df1cbffd495875dafd3e0c7a90a94ab3a6f1438a03df5828ec77df2",
+  "raw_row_count": 581,
+  "extract_file": "dwsrf_fy2022_fy2023_transactions.csv",
+  "extract_sha256": "a120c9ffdf5f35b3309a5cef455293840a04343e25abccc8a6975e8a5112294c",
+  "extract_row_count": 581,
+  "edits": [
+    "kept only the columns listed in scripts/fetch_extract.py KEEP",
+    "transaction_description whitespace-collapsed and cut to 200 characters",
+    "rows sorted by action_date then assistance_transaction_unique_key"
+  ]
+}

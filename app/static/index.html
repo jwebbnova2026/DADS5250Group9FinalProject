@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Spending assistant: backend test page</title>
+<style>
+  body { font: 15px/1.5 system-ui, sans-serif; max-width: 960px; margin: 24px auto; padding: 0 16px; color: #1d2530; }
+  .note { background: #f3f5f8; border-left: 4px solid #8a96a8; padding: 8px 12px; font-size: 13px; }
+  fieldset { border: 1px solid #d5dbe3; border-radius: 6px; margin: 12px 0; }
+  input[type=text], input[type=password] { padding: 6px; }
+  #q { width: 100%; box-sizing: border-box; }
+  button { padding: 6px 12px; cursor: pointer; }
+  .answer { background: #fff; border: 1px solid #d5dbe3; border-radius: 6px; padding: 12px; margin: 12px 0; }
+  .status { font-weight: 600; text-transform: uppercase; font-size: 12px; letter-spacing: .04em; color: #52607a; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  th, td { border-bottom: 1px solid #e3e7ee; padding: 4px 6px; text-align: left; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  .neg { color: #a1261b; }
+  .ok { color: #1c6b3a; font-weight: 600; } .bad { color: #a1261b; font-weight: 600; }
+  svg text { font-size: 12px; fill: #1d2530; }
+  .bar { fill: #3a6ea5; cursor: pointer; } .bar:hover { fill: #24527f; }
+  details { margin: 8px 0; } pre { white-space: pre-wrap; font-size: 12px; background: #f6f7f9; padding: 8px; }
+</style>
+</head>
+<body>
+<h1>Government spending research assistant</h1>
+<p class="note">Backend test page for checking the API by hand. The real interface is the Lovable app. Every figure here comes from the API.</p>
+
+<fieldset id="loginBox"><legend>Sign in (fictitious demo account)</legend>
+  <input id="user" type="text" placeholder="username" value="researcher_a">
+  <input id="pw" type="password" placeholder="password">
+  <button id="loginBtn">Sign in</button> <span id="who"></span>
+  <div style="margin-top:6px">Invite code (unlocks paid model runs): <input id="invite" type="text"> <button id="inviteBtn">Redeem</button></div>
+</fieldset>
+
+<fieldset><legend>Ask</legend>
+  <input id="q" type="text" value="How much did the federal government obligate for the Drinking Water State Revolving Fund in FY2022 and FY2023?">
+  <label><input id="useModel" type="checkbox" checked> use model if this account is invited</label>
+  <button id="askBtn">Ask</button>
+</fieldset>
+
+<div id="out"></div>
+<div id="detail"></div>
+
+<script>
+let token = null, lastReport = null;
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+async function api(path, opts = {}) {
+  const r = await fetch(path, { ...opts, headers: { "Content-Type": "application/json", ...(token ? { Authorization: "Bearer " + token } : {}) } });
+  const body = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(body.detail ? JSON.stringify(body.detail) : r.status);
+  return body;
+}
+$("loginBtn").onclick = async () => {
+  try {
+    const r = await api("/api/login", { method: "POST", body: JSON.stringify({ username: $("user").value, password: $("pw").value }) });
+    token = r.token; $("who").textContent = `signed in as ${r.username}${r.invited ? " (invited)" : ""}`;
+  } catch (e) { $("who").textContent = "sign-in failed: " + e.message; }
+};
+$("inviteBtn").onclick = async () => {
+  try { await api("/api/invite", { method: "POST", body: JSON.stringify({ code: $("invite").value }) }); $("who").textContent += " (invited)"; }
+  catch (e) { alert("Invite failed: " + e.message); }
+};
+$("askBtn").onclick = async () => {
+  $("out").innerHTML = "Working..."; $("detail").innerHTML = "";
+  const body = { question: $("q").value, use_model: $("useModel").checked };
+  if (lastReport && lastReport.status === "needs_clarification") body.follow_up_to = lastReport.report_id;
+  try { lastReport = await api("/api/ask", { method: "POST", body: JSON.stringify(body) }); show(lastReport); }
+  catch (e) { $("out").textContent = "Error: " + e.message; }
+};
+function show(r) {
+  let h = `<div class="answer"><div class="status">${esc(r.status.replace("_", " "))} · ${esc(r.mode)}</div>`;
+  if (r.answer) h += `<p>${esc(r.answer)}</p>`;
+  if (r.clarification_question) h += `<p><b>Clarification needed:</b> ${esc(r.clarification_question)}</p><p class="note">Type your reply in the box and press Ask; it is sent as a follow-up.</p>`;
+  if (r.unsupported_reason) h += `<p><b>Cannot answer:</b> ${esc(r.unsupported_reason)}</p>`;
+  h += `<p class="note">${esc(r.mode_note)}</p>`;
+  if (r.citations.length) h += "<ol>" + r.citations.map(c => `<li>${esc(c.text)} <a href="#" data-fy="${c.fiscal_year}">open transactions</a></li>`).join("") + "</ol>";
+  if (r.chart.bars.length) h += chart(r.chart);
+  h += `<details><summary>How this answer was produced (${r.model_calls} model calls)</summary><pre>${esc(JSON.stringify(r.trace, null, 2))}</pre></details></div>`;
+  $("out").innerHTML = h;
+  document.querySelectorAll("[data-fy]").forEach(el => el.onclick = (ev) => { ev.preventDefault(); openYear(+el.dataset.fy); });
+}
+function chart(c) {
+  const W = 520, H = 240, pad = 50, max = Math.max(...c.bars.map(b => b.value), 1), bw = (W - pad * 2) / c.bars.length;
+  let s = `<svg width="${W}" height="${H + 30}" role="img" aria-label="${esc(c.y_label)} by fiscal year">`;
+  c.bars.forEach((b, i) => {
+    const h = (b.value / max) * (H - 40), x = pad + i * bw + bw * 0.2, y = H - h;
+    s += `<rect class="bar" data-fy="${b.fiscal_year}" x="${x}" y="${y}" width="${bw * 0.6}" height="${h}"><title>Click to see the transactions</title></rect>`;
+    s += `<text x="${x + bw * 0.3}" y="${y - 6}" text-anchor="middle">$${(b.value / 1e9).toFixed(2)}B</text>`;
+    s += `<text x="${x + bw * 0.3}" y="${H + 16}" text-anchor="middle">${esc(b.label)}${b.verified ? " ✓" : ""}</text>`;
+  });
+  return s + `</svg><div style="font-size:12px">${esc(c.y_label)}. Click a bar to check its total. ✓ = independently verified.</div>`;
+}
+async function openYear(fy) {
+  let d;
+  try { d = await api(`/api/reports/${lastReport.report_id}/years/${fy}`); }
+  catch (e) { $("detail").innerHTML = `<p class="bad">Cannot open FY${fy}: ${esc(e.message)}</p>`; return; }
+  let h = `<h2>${esc(d.label)}: ${d.row_count} transactions</h2>
+    <p>Reported total <b>${esc(d.reported_total_display)}</b> · sum of rows below <b>${esc(d.rows_sum_display)}</b> ·
+    <span class="${d.reconciles ? "ok" : "bad"}">${d.reconciles ? "reconciles" : "DOES NOT reconcile"}</span><br>
+    <span class="${d.verified ? "ok" : "bad"}">${d.verified ? "Verified" : "Not verified"}</span>: ${esc(d.verification_note)}<br>
+    ${d.negative_rows} negative (deobligation) rows included. Source: ${esc(d.source.publisher)}, retrieved ${esc(d.source.retrieved_at_utc)}.</p>`;
+  if (d.problems.length) h += `<p class="bad">Data problems: ${d.problems.map(esc).join("; ")}</p>`;
+  h += `<table><tr><th>Action date</th><th>Transaction key</th><th>Recipient</th><th>St</th><th>Mod</th><th class="num">Obligation</th></tr>` +
+    d.rows.map(r => `<tr><td>${r.action_date}</td><td><a href="${esc(r.award_url)}" target="_blank" rel="noopener">${esc(r.transaction_key)}</a></td><td>${esc(r.recipient)}</td><td>${esc(r.state)}</td><td>${esc(r.modification)}</td><td class="num ${r.obligation.startsWith("-") ? "neg" : ""}">${Number(r.obligation).toLocaleString("en-US", { style: "currency", currency: "USD" })}</td></tr>`).join("") + "</table>";
+  $("detail").innerHTML = h;
+  $("detail").scrollIntoView({ behavior: "smooth" });
+}
+</script>
+</body>
+</html>

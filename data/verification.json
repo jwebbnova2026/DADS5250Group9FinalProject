@@ -1,0 +1,47 @@
+{
+  "checked_at_utc": "2026-12-15T03:15:21+00:00",
+  "extract_file": "dwsrf_fy2022_fy2023_transactions.csv",
+  "extract_sha256": "a120c9ffdf5f35b3309a5cef455293840a04343e25abccc8a6975e8a5112294c",
+  "method": "Compared app.data totals, an independent csv re-sum, and USAspending /search/spending_over_time/ (group=fiscal_year) plus /search/spending_by_transaction_count/, same Assistance Listing and fiscal-year date range.",
+  "endpoints": [
+    "https://api.usaspending.gov/api/v2/search/spending_over_time/",
+    "https://api.usaspending.gov/api/v2/search/spending_by_transaction_count/"
+  ],
+  "all_match": true,
+  "years": {
+    "2022": {
+      "app_total": "3139360952.00",
+      "plain_resum_total": "3139360952.00",
+      "usaspending_total": "3139360952.00",
+      "app_rows": 203,
+      "plain_rows": 203,
+      "usaspending_rows": 203,
+      "usaspending_rows_by_type": {
+        "contracts": 0,
+        "grants": 203,
+        "idvs": 0,
+        "loans": 0,
+        "direct_payments": 0,
+        "other": 0
+      },
+      "match": true
+    },
+    "2023": {
+      "app_total": "5733901617.00",
+      "plain_resum_total": "5733901617.00",
+      "usaspending_total": "5733901617.00",
+      "app_rows": 378,
+      "plain_rows": 378,
+      "usaspending_rows": 378,
+      "usaspending_rows_by_type": {
+        "contracts": 0,
+        "grants": 378,
+        "idvs": 0,
+        "loans": 0,
+        "direct_payments": 0,
+        "other": 0
+      },
+      "match": true
+    }
+  }
+}

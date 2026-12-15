@@ -1,0 +1,138 @@
+"""API behaviour: sign-in, private reports, invites, cost limits, and chart-to-row reconciliation."""
+
+from decimal import Decimal
+
+from tests.conftest import GOOD_TEXT, final, interp, login, tool_call
+
+REF_Q = "How much did the federal government obligate for the Drinking Water State Revolving Fund in FY2022 and FY2023?"
+MODEL_RUN = [interp(), tool_call(), final(GOOD_TEXT)]
+
+
+def ask(client, headers, q=REF_Q, **kw):
+    r = client.post("/api/ask", headers=headers, json={"question": q, **kw})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_sign_in_required(make_client):
+    c = make_client()
+    assert c.post("/api/ask", json={"question": REF_Q}).status_code == 401
+    assert c.post("/api/login", json={"username": "researcher_a", "password": "wrong"}).status_code == 401
+    assert c.get("/api/me", headers={"Authorization": "Bearer not-a-token"}).status_code == 401
+
+
+def test_every_chart_total_reconciles_to_the_rows_the_user_can_open(make_client):
+    c = make_client()
+    h = login(c)
+    rep = ask(c, h)
+    assert rep["status"] == "answered"
+    for bar, year, cite in zip(rep["chart"]["bars"], rep["years"], rep["citations"]):
+        assert bar["total"] == year["total"]
+        assert year["total_display"] in rep["answer"]
+        detail = c.get(cite["detail_path"], headers=h).json()
+        assert detail["reconciles"] is True
+        assert Decimal(detail["rows_sum"]) == Decimal(bar["total"]) == sum(Decimal(r["obligation"]) for r in detail["rows"])
+        assert len(detail["rows"]) == year["row_count"] == detail["row_count"]
+        assert detail["verified"] is True
+    assert [y["total"] for y in rep["years"]] == ["3139360952.00", "5733901617.00"]
+
+
+def test_reports_are_private_to_their_account(make_client):
+    c = make_client()
+    a, b = login(c, "researcher_a"), login(c, "researcher_b")
+    rid = ask(c, a)["report_id"]
+    assert c.get(f"/api/reports/{rid}", headers=a).status_code == 200
+    assert c.get(f"/api/reports/{rid}", headers=b).status_code == 404
+    assert c.get(f"/api/reports/{rid}/years/2022", headers=b).status_code == 404
+    assert c.post("/api/ask", headers=b, json={"question": "obligations", "follow_up_to": rid}).status_code == 404
+    assert [r["report_id"] for r in c.get("/api/reports", headers=a).json()["reports"]] == [rid]
+    assert c.get("/api/reports", headers=b).json()["reports"] == []
+
+
+def test_paid_model_needs_an_invite(make_client):
+    c = make_client(scripts=[MODEL_RUN])
+    h = login(c)
+    first = ask(c, h)
+    assert first["mode"] == "offline" and "invite" in first["mode_note"]
+    assert c.post("/api/invite", headers=h, json={"code": "wrong"}).status_code == 403
+    assert c.post("/api/invite", headers=h, json={"code": "test-invite"}).json() == {"invited": True}
+    second = ask(c, h)
+    assert second["mode"] == "model" and second["model_calls"] == 3
+    assert second["evidence_by"] == "model" and second["tool_fallback"] is False
+
+
+def test_no_key_means_offline_even_when_invited(make_client):
+    c = make_client(key="")
+    h = login(c)
+    c.post("/api/invite", headers=h, json={"code": "test-invite"})
+    rep = ask(c, h)
+    assert rep["mode"] == "offline" and "OPENAI_API_KEY" in rep["mode_note"]
+
+
+def test_project_daily_limit_is_shared_and_there_is_no_per_account_quota(make_client):
+    c = make_client(runs_per_day=3, scripts=[MODEL_RUN, MODEL_RUN, MODEL_RUN])
+    a, b = login(c, "researcher_a"), login(c, "researcher_b")
+    for h in (a, b):
+        c.post("/api/invite", headers=h, json={"code": "test-invite"})
+    modes = [ask(c, a)["mode"], ask(c, a)["mode"], ask(c, a)["mode"]]  # one account may use all 3
+    assert modes == ["model", "model", "model"]
+    blocked = ask(c, b)
+    assert blocked["mode"] == "offline" and "daily limit of 3" in blocked["mode_note"]
+    assert blocked["status"] == "answered"  # still answered, for free
+    assert c.get("/api/me", headers=b).json()["model_runs_left_today"] == 0
+
+
+def test_clarification_round_trip(make_client):
+    c = make_client()
+    h = login(c)
+    q = ask(c, h, "How much did we spend on drinking water in 2022?")
+    assert q["status"] == "needs_clarification" and q["clarification_question"]
+    assert q["chart"]["bars"] == [] and q["citations"] == []
+    a = ask(c, h, "Obligations, fiscal year 2022", follow_up_to=q["report_id"])
+    assert a["status"] == "answered" and [y["fiscal_year"] for y in a["years"]] == [2022]
+
+
+def test_unsupported_question_has_no_chart(make_client):
+    c = make_client()
+    h = login(c)
+    rep = ask(c, h, "What were outlays for this program in FY2023?")
+    assert rep["status"] == "unsupported" and "outlays" in rep["unsupported_reason"]
+    assert rep["years"] == [] and rep["chart"]["bars"] == []
+
+
+def test_year_not_in_report_is_404(make_client):
+    c = make_client()
+    h = login(c)
+    rid = ask(c, h, "DWSRF obligations in FY2022")["report_id"]
+    assert c.get(f"/api/reports/{rid}/years/2023", headers=h).status_code == 404
+
+
+def test_empty_question_is_rejected(make_client):
+    c = make_client()
+    assert c.post("/api/ask", headers=login(c), json={"question": ""}).status_code == 422
+
+
+def test_browser_preflight_from_lovable_to_localhost_is_allowed(make_client):
+    r = make_client().options("/api/ask", headers={
+        "Origin": "https://example.lovable.app", "Access-Control-Request-Method": "POST",
+        "Access-Control-Request-Headers": "authorization,content-type",
+        "Access-Control-Request-Private-Network": "true"})
+    assert r.status_code == 200
+    assert r.headers["access-control-allow-private-network"] == "true"
+
+
+def test_old_report_does_not_open_a_changed_extract(make_client, make_dataset):
+    """Astra review P2: a replacement transaction ID with the same amount must not pass as the cited row."""
+    from tests.conftest import row
+    original = make_dataset([row("ORIGINAL-KEY", "2022-03-01", "100.00")])
+    c1 = make_client(dataset=original)
+    h = login(c1)
+    rid = ask(c1, h, "DWSRF obligations in FY2022")["report_id"]
+    assert c1.get(f"/api/reports/{rid}/years/2022", headers=h).json()["rows"][0]["transaction_key"] == "ORIGINAL-KEY"
+
+    replaced = make_dataset([row("REPLACEMENT-KEY", "2022-03-01", "100.00")])
+    c2 = make_client(dataset=replaced)  # same SQLite file, new extract
+    h2 = login(c2)
+    detail = c2.get(f"/api/reports/{rid}/years/2022", headers=h2)
+    assert detail.status_code == 409 and "Source extract changed" in detail.json()["detail"]
+    assert c2.get(f"/api/reports/{rid}", headers=h2).json()["source_current"] is False

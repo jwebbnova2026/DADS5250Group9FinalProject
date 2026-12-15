@@ -1,1 +1,98 @@
-# DADS5250Group9FinalProject
+# Government spending research assistant (DADS5250, Group 9)
+
+A researcher signs in with a fictitious account and asks how much the federal government obligated for one program in two fiscal years. The app returns a short cited answer, a chart, and the transactions behind each yearly total. If the question is ambiguous it asks for clarification; if the data cannot answer it, it says why.
+
+- **Backend (this repo):** one small FastAPI app in `app/`, with SQLite for accounts and reports. It runs on one laptop.
+- **Frontend:** Lovable, built separately. The API it calls is described in [docs/API_FOR_LOVABLE.md](docs/API_FOR_LOVABLE.md). A plain backend test page at `http://localhost:8000/` lets you check everything without Lovable.
+
+## The data
+
+| | |
+|---|---|
+| Program | Capitalization Grants for Drinking Water State Revolving Funds (DWSRF), Assistance Listing **66.468**, Environmental Protection Agency |
+| Source | USAspending.gov bulk download API, `POST /api/v2/download/transactions/`, prime assistance transactions |
+| Filter | Assistance Listing 66.468, action dates 2021-10-01 to 2023-09-30 (FY2022 and FY2023) |
+| Retrieved | **2026-12-15 00:09 UTC** (see `data/source.json` for the request, file URL and SHA-256 hashes) |
+| Extract | `data/dwsrf_fy2022_fy2023_transactions.csv`: 581 rows with original transaction keys and signed obligation amounts |
+| Measure | `federal_action_obligation`. Obligations only, no outlays. Negative rows are deobligations and are included. |
+
+The rules for fiscal years, negative amounts, duplicates and "verified" are written at the top of [app/data.py](app/data.py).
+
+## Reference question and expected verified totals
+
+> How much did the federal government obligate for the Drinking Water State Revolving Fund in FY2022 and FY2023?
+
+| Fiscal year | Total obligations | Transactions | Negative (deobligation) rows |
+|---|---|---|---|
+| FY2022 (Oct 1, 2021 – Sep 30, 2022) | **$3,139,360,952.00** | 203 | 6 |
+| FY2023 (Oct 1, 2022 – Sep 30, 2023) | **$5,733,901,617.00** | 378 | 2 |
+
+**How these were verified** (`scripts/verify_totals.py`, first run 2026-12-15 00:10 UTC and re-run at 03:15 UTC with the same result, in `data/verification.json`): for each year, three numbers matched to the cent, and the row counts matched too. They were the app's total, a separate plain re-sum of the CSV, and USAspending's own aggregate (`/api/v2/search/spending_over_time/`, grouped by fiscal year, same filters). USAspending's transaction-count endpoint gave the same row counts. The app labels a year "verified" only when this check exists for the exact file loaded (same SHA-256). Any other file, including test data, is shown as unverified with the reason.
+
+## Setup and launch (Windows PowerShell)
+
+Needs Python 3.11 or newer (tested on 3.14.6) and Git. From a clean checkout:
+
+```powershell
+git clone https://github.com/jwebbnova2026/DADS5250Group9FinalProject.git
+cd DADS5250Group9FinalProject
+git checkout v2_initial
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+Copy-Item .env.example .env
+python -m pytest
+uvicorn app.main:create_app --factory --port 8000
+```
+
+On macOS or Linux, use `source .venv/bin/activate` and `cp .env.example .env` for those two steps.
+
+`python -m pytest` runs 72 offline tests in a few seconds. Tests never call the network or the model; live checks are marked `live` and skipped.
+
+## Try it
+
+1. Open http://localhost:8000 and sign in as `researcher_a` with password `demo-pass-a`. These are fictitious accounts set in `.env`.
+2. Ask the reference question. Without an OpenAI key you get the free offline interpreter, which answers the reference question with the totals above.
+3. Click **open transactions** under citation [1] (or click the FY2022 bar). The page lists all 203 rows and shows "reported total $3,139,360,952.00 · sum of rows below $3,139,360,952.00 · reconciles · Verified". Each transaction key links to its award page on usaspending.gov. Do the same for FY2023 (378 rows).
+4. Try `How much did we spend on drinking water in 2022?` (asks for clarification; reply `Obligations, fiscal year 2022`) and `What were outlays for this program in FY2023?` (explains why it cannot answer).
+
+API documentation is at http://localhost:8000/docs.
+
+## Paid model runs (optional)
+
+1. Put a key in `.env`: `OPENAI_API_KEY=...`. `OPENAI_MODEL` defaults to `gpt-5.4-mini`. The model must support tool calling and JSON-schema structured output.
+2. In the app, redeem the invite code from `.env` (`INVITE_CODE`). Only invited accounts use the model; everyone else gets the free offline interpreter.
+3. Cost guards: each question makes at most `MAX_MODEL_CALLS_PER_RUN` (4) model calls, and the whole project makes at most `MODEL_RUNS_PER_DAY` (40) model runs per UTC day. When the limit is used up, questions are still answered offline. Invited users have no per-account quota.
+
+Optional checks with a key or internet:
+
+```powershell
+python -m pytest -m live -s
+```
+
+```powershell
+python scripts/compare_modes.py --model
+```
+
+`-m live` makes one paid model run and re-runs the USAspending check, which rewrites `data/verification.json`. `compare_modes.py --model` makes 10 paid runs, one per question.
+
+## Refreshing the data
+
+`python scripts/fetch_extract.py` downloads a fresh extract, then `python scripts/verify_totals.py` re-checks it. USAspending revises past records, so new totals may differ from the table above. If they do, update this README and the tests' `REFERENCE` values deliberately.
+
+## Layout
+
+```
+app/data.py        load the extract; fiscal-year, duplicate and verification rules; every total
+app/assistant.py   interpret -> decide -> tools -> validate -> render (the three AI techniques)
+app/prompts.py     the two prompts the model sees
+app/store.py       SQLite: accounts, sessions, private reports, daily model-run counter
+app/main.py        FastAPI endpoints
+app/static/        backend test page (not the product UI)
+data/              dated extract, source.json, verification.json, candidate_topics.json
+scripts/           fetch_extract, verify_totals, compare_modes
+tests/             offline tests (+ test_live.py, skipped by default)
+docs/              API handoff for Lovable, course report draft, demo outline
+```
+
+`data/candidate_topics.json` copies the earlier build's 12 *provisional, unverified* topic mappings. It is used only to name a known program when someone asks about one that is not loaded.
