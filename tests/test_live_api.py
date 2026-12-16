@@ -205,3 +205,93 @@ def test_the_year_clarification_names_the_live_years(live_client):
     assert rep["status"] == "needs_clarification"
     assert f"FY2008 to FY{assistant.last_complete_fy()}" in rep["clarification_question"]
     assert "extract" not in rep["clarification_question"]
+
+
+# ---------------------------------------------------------------- Astra step 3 review
+
+def recorder_client(make_client, script=None):
+    t = RecordedTransport(FIXTURES)
+    c = make_client(live=True, transport=t, scripts=[script] if script else None)
+    h = login(c)
+    c.post("/api/invite", headers=h, json={"code": "test-invite"})
+    return c, h, t
+
+
+def sent(t):
+    """The outgoing request bodies, as (recipient states, fiscal year)."""
+    return [([x["state"] for x in b["filters"].get("recipient_locations", [])], b["filters"]["time_period"][0]["end_date"][:4])
+            for b in (call["body"] for call in t.calls)]
+
+
+def timeout(_messages):
+    raise TimeoutError("simulated model timeout")
+
+
+@pytest.mark.parametrize("q", ["Compare DWSRF obligations in ca vs tx in FY2023", "Compare DWSRF obligations in CA vs TX in FY2023",
+                               "Compare DWSRF obligations in ca versus tx in FY2023", "DWSRF obligations in ca vs. tx in fy2023"])
+def test_a_comparison_keeps_both_places_after_a_timeout(make_client, q):
+    """Finding 1: lowercase "vs" lost Texas and answered California alone."""
+    c, h, t = recorder_client(make_client, [timeout])
+    rep = ask(c, h, q)
+    assert rep["mode"] == "offline" and rep["request_plan"]["operation"] == "compare_places"
+    assert sent(t) == [(["CA"], "2023"), (["TX"], "2023")]
+    assert rep["comparison"]["direction"] == "higher"
+
+
+def test_a_model_plan_that_drops_the_comparison_is_never_fetched(make_client):
+    """Finding 1: a scripted `values` plan for Adam's comparison passed without a conflict."""
+    c, h, t = recorder_client(make_client, [interp(states=["CA", "TX"], fiscal_years=[2023], operation="values",
+                                                   geography_basis="recipient_location")])
+    rep = ask(c, h, ADAM_Q)
+    check = next(x for x in rep["trace"] if x["step"] == "check_plan")
+    assert any(x.startswith("operation:") for x in check["conflicts"])
+    assert rep["status"] == "needs_clarification" and t.calls == []
+
+
+@pytest.mark.parametrize("q", ["Compare DWSRF obligations in California in FY2023", "Did DWSRF obligations increase in FY2023?",
+                               "DWSRF obligations in Texas combined in FY2023"])
+def test_an_incomplete_comparison_asks_for_both_sides(make_client, q):
+    c, h, t = recorder_client(make_client)
+    rep = ask(c, h, q, use_model=False)
+    assert rep["status"] == "needs_clarification" and t.calls == []
+    assert rep["clarification_question"].endswith("?")
+
+
+@pytest.mark.parametrize("q", ["Navajo Nation DWSRF obligations FY2023?", "What were the DWSRF obligations FY2023 first half?"])
+@pytest.mark.parametrize("live", [True, False])
+def test_unrecognised_words_anywhere_never_get_a_total(make_client, q, live):
+    """Finding 2: a qualifier before the program, or after the year, produced the national total."""
+    c = make_client(live=live, scripts=[[timeout]])
+    h = login(c)
+    c.post("/api/invite", headers=h, json={"code": "test-invite"})
+    rep = ask(c, h, q)
+    assert rep["mode"] == "offline" and rep["status"] == "unsupported" and rep["answer"] is None
+    assert not tool_calls(rep) and no_figures(rep["unsupported_reason"])
+
+
+def test_paired_places_and_years_are_not_expanded(make_client):
+    """Finding 4: "California in FY2022 and Texas in FY2023" asked for all four combinations."""
+    c, h, t = recorder_client(make_client)
+    rep = ask(c, h, "DWSRF obligations in California in FY2022 and Texas in FY2023", use_model=False)
+    assert rep["status"] == "needs_clarification" and t.calls == []
+    assert "every fiscal year" in rep["clarification_question"]
+
+
+def test_every_place_for_every_year_is_expanded_only_when_asked(make_client):
+    c, h, t = recorder_client(make_client)
+    rep = ask(c, h, "DWSRF obligations in California and Texas in FY2022 and FY2023", use_model=False)
+    cells = [(s["geography"]["states"], s["period"]["fiscal_year"]) for s in rep["request_plan"]["required_scopes"]]
+    assert cells == [(["CA"], 2022), (["CA"], 2023), (["TX"], 2022), (["TX"], 2023)]
+    assert sent(t) == [(["CA"], "2022")]  # not recorded, so the run stops at the first request, with no figures
+    assert rep["status"] == "unsupported" and rep["observations"] == []
+
+
+def test_the_lovable_example_trace_is_what_a_model_run_records(make_client):
+    """Astra step 3 review: the doc credited the model with the live tool calls. One model call; code fetches."""
+    c, h, t = recorder_client(make_client, [interp(states=["CA", "TX"], fiscal_years=[2023], operation="compare_places",
+                                                   geography_basis="recipient_location")])
+    rep = ask(c, h, ADAM_Q)
+    doc = doc_example(1)
+    ours = [dict(x, interpretation="...") if "interpretation" in x else x for x in rep["trace"]]
+    assert ours == doc["trace"] and rep["model_calls"] == doc["model_calls"] == 1
+    assert rep["mode"] == doc["mode"] == "model"

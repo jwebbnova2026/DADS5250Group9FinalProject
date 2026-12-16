@@ -134,7 +134,8 @@ POSTAL = set(live.STATE_NAMES)
 # when what follows looks like the rest of a place phrase ("in me in FY2023", "in ca and me");
 # then the question is clarified, never answered nationally.
 AMBIGUOUS_CODES = {"in", "or", "me", "oh", "ok", "hi", "as", "id", "la", "de", "co", "al", "pa", "ma", "mo", "ne", "va"}
-PLACE_LIST = re.compile(r"\b(?:in|for|to|from|of|within)\s+([a-z]{2}(?:\s*(?:,|and|&)\s*[a-z]{2})*)\b")
+PLACE_SEP = r"\s*(?:,|and\b|&|vs\b\.?|versus\b)\s*"
+PLACE_LIST = re.compile(r"\b(?:in|for|to|from|of|within|vs\.?|versus|than)\s+([a-z]{2}(?:" + PLACE_SEP + r"[a-z]{2})*)\b")
 PLACE_END = re.compile(r"\s*($|[?.!,;:]|and\b|&|\d|fy|fiscal|(?:in|for|during)\s+(?:fy|fiscal|\d|'|the\b))")
 
 
@@ -151,7 +152,7 @@ def find_places(question: str) -> tuple[list[str], list[str]]:
     if not question.isupper():  # in an all-caps question, IN/OR/ME are ordinary words
         found += sorted(set(re.findall(r"\b([A-Z]{2})\b", question)) & (POSTAL - {"IN", "OR", "ME", "OK", "HI", "AS", "ID"}))
     for m in PLACE_LIST.finditer(t):
-        items = re.split(r"\s*(?:,|and|&)\s*", m.group(1))
+        items = re.split(PLACE_SEP, m.group(1))
         is_list = len(items) > 1 and all(x.upper() in POSTAL for x in items)
         for n, code in enumerate(items if is_list else items[:1]):
             if code.upper() not in POSTAL:
@@ -237,7 +238,7 @@ def find_operation(t: str, states: list[str], years: list[int]) -> str:
         return "combined"
     if op == "compare" and len(states) == 2:
         return "compare_places"
-    if op == "compare" and len(years) == 2 and not states:
+    if op == "compare" and len(years) == 2 and len(states) <= 1:
         return "compare_years"
     return "values"
 
@@ -264,7 +265,7 @@ FILTERS = {
     "ranking": (r"\b(largest|biggest|smallest|highest|lowest|top \w+|rank\w*|most|least)\b", "calculation: ranking"),
     "count": (r"\bhow many\b|\bnumber of\b|\bcount of\b", "calculation: count"),
     "share": (r"\bshare of\b|\bproportion\b|\bratio\b|\bper ?cent of\b", "calculation: share or ratio"),
-    "other": (None, "a recipient, period or grouping that this version cannot apply"),
+    "other": (None, "a recipient, part of a year, grouping or other wording that this version cannot apply"),
 }
 
 
@@ -300,6 +301,34 @@ PHRASE_STOPS = {"were", "was", "is", "are", "be", "been", "did", "do", "does", "
                 "spent", "between", "during", "of"}
 
 
+# The offline reader answers only a question whose every word it recognises (Astra step 3 review,
+# finding 2): the program, measure, period, place and operation words above, plus ordinary question
+# words. Anything else ("Navajo Nation ...", "... first half") might narrow the question, so it is
+# declined rather than answered with a broader total. Digits (years, listings) are read elsewhere.
+QUESTION_WORDS = set("""
+what whats which how much did do does was were is are be been being has have had can could would will
+please show tell give me i we you my your their they there here
+with between versus vs compare compared comparison than difference differ change changed changes
+rise rose risen fall fell fallen grow grew grown increase increased decrease decreased up down
+higher lower more less greater smaller same
+combined together altogether sum added add
+get got gets receive received go went goes provide provided allocate allocated allocation
+mean meant reply yes no it is so as well also too
+over during since period periods amount amounts level levels figure figures
+s st nd rd th q u d c
+""".split()) | QUALIFIER_PREPS | PHRASE_STOPS
+
+
+def unknown_words(question: str) -> bool:
+    """True when the question has a word outside every recognised list (logged only as a filter code)."""
+    t = question.lower()
+    for name in sorted(STATE_CODES, key=len, reverse=True):
+        t = re.sub(rf"\b{re.escape(name)}\b", " placename ", t)
+    for listing in CATALOG.values():
+        t = t.replace(listing.lower(), " ")
+    return any(w not in KNOWN_WORDS and w not in QUESTION_WORDS for w in re.findall(r"[a-z]+", t))
+
+
 def unresolved_qualifiers(question: str) -> list[str]:
     """Words in qualifier phrases that are not recognised (logged only as a filter code)."""
     t = question.lower()
@@ -314,7 +343,7 @@ def unresolved_qualifiers(question: str) -> list[str]:
         for word in tokens[i + 1:i + 6]:
             if word in QUALIFIER_PREPS or word in PHRASE_STOPS or word in "?!;:":
                 break
-            if not (word in KNOWN_WORDS or re.fullmatch(r"fy'?\d{2,4}|'?\d{1,4}|\d{2}\.\d{3}|\$?[\d,.]+", word)):
+            if not (word in KNOWN_WORDS or word in QUESTION_WORDS or re.fullmatch(r"fy'?\d{2,4}|'?\d{1,4}|\d{2}\.\d{3}|\$?[\d,.]+", word)):
                 unknown.append(word)
     return unknown
 
@@ -393,7 +422,9 @@ def offline_interpret(question: str) -> Interpretation:
     return Interpretation(status=status, topic=topic, candidate_listings=candidates,
                           measure=measure, fiscal_years=years, year_basis=basis, states=states,
                           geography_basis=find_basis(question), quarters=quarters, months=months,
-                          operation=find_operation(t, states, years), unsupported_filters=find_restrictions(question),
+                          operation=find_operation(t, states, years),
+                          unsupported_filters=find_restrictions(question) + (
+                              ["other"] if unknown_words(question) and "other" not in find_restrictions(question) else []),
                           clarification_reason=reason)
 
 
@@ -457,10 +488,10 @@ def check_plan(interp: Interpretation, question: str) -> tuple[Interpretation, l
     if f["basis"] != "unspecified" and interp.geography_basis != f["basis"]:
         conflicts.append(f"location basis: question says {f['basis']}, plan says {interp.geography_basis}")
         update["geography_basis"] = f["basis"]
-    op = explicit_operation(question.lower())
+    # The operation is read from the question's own wording and places/years (Astra step 3 review,
+    # finding 1): a plan that drops an explicit comparison, or invents one, is a conflict.
     expected = find_operation(question.lower(), f["states"], f["years"])
-    if (op == "combined" and interp.operation != "combined") or (op != "combined" and interp.operation == "combined") \
-            or (op is None and interp.operation != "values"):
+    if interp.operation != expected:
         conflicts.append(f"operation: question reads as {expected}, plan says {interp.operation}")
         update["operation"] = expected
     if f["ambiguous_places"] and interp.clarification_reason != "ambiguous_place" and not interp.states:
@@ -508,6 +539,14 @@ def clarification_text(reason: str, cov: str, scope: str, candidates: list[str] 
             return (f"Which federal fiscal year do you mean? Fiscal years run October to September; whole years from "
                     f"FY{FIRST_LIVE_FY} to FY{last_complete_fy()} can be answered.")
         return f"Which federal fiscal year do you mean? Fiscal years run October to September; this extract has {cov}."
+    if reason == "incomplete_comparison":
+        return ("A comparison needs both sides, for example two states in one fiscal year. Which two places, or which "
+                "two fiscal years, should be compared?")
+    if reason == "incomplete_combination":
+        return "A combined total needs two or more states. Which states should be added together, and for which fiscal year?"
+    if reason == "paired_scope":
+        return ("This version asks for the same fiscal years for every place named. Should every fiscal year be shown "
+                "for every place? If not, please ask about one place, or one fiscal year, at a time.")
     if reason == "conflict":
         return f"Please restate the program, the measure (obligations) and the federal fiscal years you need. {scope}"
     return "Could you say exactly which fiscal years and measure you need?"
@@ -532,8 +571,21 @@ def scope_sentence(coverage: tuple[int, ...], live_on: bool) -> str:
             f"or by state, from USAspending.gov. Nationwide DWSRF totals for {cov} come from the verified extract.")
 
 
+def places_interleaved(question: str) -> bool:
+    """True when places and years alternate ("California in FY2022 and Texas in FY2023"): the question
+    pairs each place with its own year, which a plan of every place for every year would not keep."""
+    t = re.sub(r"state revolving funds?", " ", question.lower())
+    states = find_places(question)[0]
+    names = [n for n, c in STATE_CODES.items() if c in states] + [c.lower() for c in states]
+    place = r"\b(?:" + "|".join(re.escape(n) for n in sorted(names, key=len, reverse=True)) + r")\b" if names else r"(?!x)x"
+    year = r"\bfy\s?'?\d{2,4}\b|(?<!\d)(?:19|20)\d{2}(?!\d)|'\d{2}\b"
+    kinds = ["P" if re.fullmatch(place, m.group(0)) else "Y" for m in re.finditer(f"{place}|{year}", t)]
+    groups = [k for n, k in enumerate(kinds) if n == 0 or kinds[n - 1] != k]
+    return len(groups) > 2
+
+
 def decide(i: Interpretation, coverage: tuple[int, ...], other_name: str | None = None,
-           conflicts: list[str] = (), live_on: bool = False) -> Decision:
+           conflicts: list[str] = (), live_on: bool = False, question: str = "") -> Decision:
     """Python's rules. Every message is written here; the model's plan only selects among them.
 
     live_on: the live tools may answer (build step 3). Then states, the CWSRF and fiscal years from
@@ -583,6 +635,14 @@ def decide(i: Interpretation, coverage: tuple[int, ...], other_name: str | None 
         return ask("unclear_year_basis" if i.fiscal_years else "missing_year")
     if conflicts:
         return ask("conflict")
+    # A comparison or combined total needs every operand before anything is fetched (Astra step 3 review).
+    stated = explicit_operation(question.lower()) if question else None
+    if stated == "compare" and i.operation not in ("compare_places", "compare_years"):
+        return ask("incomplete_comparison")
+    if stated == "combined" and i.operation != "combined":
+        return ask("incomplete_combination")
+    if len(set(i.states)) > 1 and len(set(i.fiscal_years)) > 1 and question and places_interleaved(question):
+        return ask("paired_scope")
     if i.status == "needs_clarification":
         return ask(i.clarification_reason)
     if i.status == "unsupported":
@@ -896,7 +956,7 @@ def run_question(question: str, ds: data.Dataset, model: CappedModel | None = No
 
     # 2. decide
     live_on = fetcher is not None
-    decision = decide(interp, ds.coverage_years, find_other_topic(combined), conflicts, live_on)
+    decision = decide(interp, ds.coverage_years, find_other_topic(combined), conflicts, live_on, combined)
     plan, route = None, None
     if decision.status == "answered":
         # Only a plan that keeps the whole question is used. The verified extract answers exactly the

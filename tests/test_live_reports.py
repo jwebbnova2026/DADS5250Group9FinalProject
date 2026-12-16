@@ -45,7 +45,7 @@ def synthetic(s: Scope, cid: str, amount: str | None) -> Evidence:
 def two_state_report(ds=None, tx="tx"):
     plan = RequestPlan(operation="compare_places", required_scopes=[scope(["CA"]), scope(["TX"])])
     ev = [(scope(["CA"]), recorded("ca", "C1")), (scope(["TX"]), tx if isinstance(tx, Evidence) else recorded(tx, "C2"))]
-    return build_live_report(QUESTION, plan, ev, ds or data.default_dataset(), mode_note="test", model_calls=2)
+    return build_live_report(QUESTION, plan, ev, ds or data.default_dataset(), mode_note="test", model_calls=1)
 
 
 def doc_example(n: int) -> dict:
@@ -293,15 +293,10 @@ def test_a_list_of_values_labels_each_figure_with_its_own_scope():
     assert "FY2022" not in report["chart"]["x_label"]
     assert report["answer"].count("Drinking Water State Revolving Fund") == 2 and "They" not in report["answer"]
     # Two programs in one state and year: each sentence names its program; labels would be ambiguous.
-    import app.live as live
-    other = Program(assistance_listings=["66.458"], name="Clean Water State Revolving Fund (CWSRF)")
-    live.KNOWN_PROGRAMS.setdefault("66.458", other.name)
-    try:
-        c = Scope(program=other, period=Period(fiscal_year=2023), geography=Geography(basis="place_of_performance", states=["CA"]))
-        report, _ = build_live_report("two programs", RequestPlan(operation="values", required_scopes=[b, c]),
-                                      [(b, synthetic(b, "C1", "20.00")), (c, synthetic(c, "C2", "30.00"))], ds)
-    finally:
-        live.KNOWN_PROGRAMS.pop("66.458")
+    other = Program(assistance_listings=["66.458"], name="Clean Water State Revolving Fund (CWSRF)")  # known since step 3
+    c = Scope(program=other, period=Period(fiscal_year=2023), geography=Geography(basis="place_of_performance", states=["CA"]))
+    report, _ = build_live_report("two programs", RequestPlan(operation="values", required_scopes=[b, c]),
+                                  [(b, synthetic(b, "C1", "20.00")), (c, synthetic(c, "C2", "30.00"))], ds)
     assert report["status"] == "answered" and report["chart"] is None
     assert "Clean Water State Revolving Fund" in report["answer"] and "They" not in report["answer"]
 

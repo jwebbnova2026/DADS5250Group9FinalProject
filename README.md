@@ -47,7 +47,7 @@ uvicorn app.main:create_app --factory --port 8000
 
 On macOS or Linux, use `source .venv/bin/activate` and `cp .env.example .env` for those two steps.
 
-`python -m pytest` runs 191 offline tests in a few seconds. Tests never call the network or the model: USAspending answers are replayed from `tests/fixtures/usaspending`. Live checks are marked `live` and skipped.
+`python -m pytest` runs 210 offline tests in a few seconds. Tests never call the network or the model: USAspending answers are replayed from `tests/fixtures/usaspending`. Live checks are marked `live` and skipped.
 
 ## Try it
 
@@ -55,7 +55,7 @@ On macOS or Linux, use `source .venv/bin/activate` and `cp .env.example .env` fo
 2. Ask the reference question. Without an OpenAI key you get the free offline interpreter, which answers the reference question with the totals above.
 3. Click **open transactions** under citation [1] (or click the FY2022 bar). The page lists all 203 rows and shows "reported total $3,139,360,952.00 · sum of rows below $3,139,360,952.00 · reconciles · Verified". Each transaction key links to its award page on usaspending.gov. Do the same for FY2023 (378 rows).
 4. Try `How much did we spend on drinking water in 2022?` (asks for clarification; reply `Obligations, fiscal year 2022`) and `What were outlays for this program in FY2023?` (explains why it cannot answer).
-5. Branch `expand-capabilities` only: try `Compare DWSRF obligations to recipients in California and Texas in FY2023.` or `What were Clean Water State Revolving Fund obligations in FY2023?`. These go to the USAspending API (no key needed) and return a live report with one citation per request. `LIVE_SOURCES=off` in `.env` switches this off, and then only the extract answers.
+5. Branch `expand-capabilities` only: try `Compare DWSRF obligations to recipients in California and Texas in FY2023.` or `What were Clean Water State Revolving Fund obligations in FY2023?`. These go to the USAspending API (no key needed) and return a live report with one citation per request. On the test page, click a bar or "open saved request" to see the saved request, the amount and its cross-check. `LIVE_SOURCES=off` in `.env` switches this off, and then only the extract answers.
 
 API documentation is at http://localhost:8000/docs.
 
