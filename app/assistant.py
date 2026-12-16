@@ -867,6 +867,9 @@ class ModelClient(Protocol):
                  response_format: dict | None = None) -> dict:
         """Return {"content": str | None, "tool_calls": [{"id", "name", "arguments"}]}."""
 
+    def moderate(self, text: str) -> dict:
+        """Return {"flagged": bool, "categories": [str]} (the input moderation guardrail)."""
+
 
 class CallCapReached(Exception):
     pass
@@ -886,6 +889,8 @@ class CappedModel:
 
 
 class OpenAIClient:
+    MODERATION_MODEL = "omni-moderation-latest"  # OpenAI's moderation endpoint is free to use
+
     def __init__(self, api_key: str, model: str):
         from openai import OpenAI  # imported lazily so offline use needs no key
 
@@ -901,6 +906,12 @@ class OpenAIClient:
         return {"content": msg.content,
                 "tool_calls": [{"id": c.id, "name": c.function.name, "arguments": c.function.arguments}
                                for c in (msg.tool_calls or [])]}
+
+    def moderate(self, text: str) -> dict:
+        """{"flagged": bool, "categories": [names]} from the moderation endpoint (input guardrail)."""
+        r = self.client.moderations.create(model=self.MODERATION_MODEL, input=text).results[0]
+        cats = r.categories.model_dump(by_alias=True)
+        return {"flagged": bool(r.flagged), "categories": sorted(k for k, v in cats.items() if v)}
 
 
 # ---------------------------------------------------------------- one run

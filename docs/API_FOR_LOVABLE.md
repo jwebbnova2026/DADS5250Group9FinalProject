@@ -6,7 +6,16 @@ Owner of the frontend: Adam. Owner of the backend: John. The backend runs on the
 - Never put keys in Lovable. The OpenAI key and the invite code live only in the backend `.env`. The user types the invite code; the frontend just forwards it.
 - Show figures exactly as the API returns them. Use `total_display` for text and `value` only to size chart bars. Do not round, add or re-compute.
 - Send `Authorization: Bearer <token>` on every call after sign-in. Bearer tokens, not cookies.
-- Errors come back as `{"detail": "..."}` with 401 (not signed in), 403 (bad invite code), 404 (not found, including another account's report), 409 (an old report's source extract has since changed) or 422 (empty question). Show `detail` to the user.
+- Errors come back as `{"detail": "..."}` with 401 (not signed in), 403 (bad invite code), 404 (not found, including another account's report), 409 (an old report's source extract has since changed), 422 (empty question, including one made only of invisible or control characters) or 429 (too many failed sign-in or invite attempts; `Retry-After` gives the seconds to wait). Show `detail` to the user.
+
+## Guardrails (branch `expand-capabilities`, build step 5)
+
+These run before the model, the daily model budget or any government tool. The frontend needs nothing new except to show the results.
+- **Cleaning.** Invisible and control characters are removed from the question, and the cleaned text is what the report's `question` shows. A question that is empty afterwards gets a 422.
+- **Topic gate.** A question with no sign of federal spending (no spending or program word, no year, no state, no Assistance Listing number), such as "Write me a poem", comes back as `status: "unsupported"` with an `unsupported_reason` that says so. It has `model_calls: 0` and a single trace step: `{"step": "guardrail", "check": "topic_gate", "by": "code", "result": "refused"}`. No model run is used.
+- **Moderation.** Before any model call, the question goes to OpenAI's moderation endpoint, which is free. In model runs the trace starts with `{"step": "guardrail", "check": "moderation", ..., "flagged": false}`. A flagged question comes back `unsupported` with no model call. Its `question` and `combined_question` read `"[withheld: declined by the content check]"`, because the text is not saved. If the check cannot run, the free offline interpreter answers, and `mode_note` says why. Offline runs skip moderation, because no text is sent anywhere.
+- **Failed attempts.** After 5 failed sign-ins for one username (from one address), or 5 wrong invite codes for one account, within 15 minutes, further attempts get 429 until the window passes. A success clears the count.
+- `GET /api/topic` lists these under `guardrails`: `max_question_chars`, `topic_gate`, `moderation` (true when a key is set), `failed_attempts_per_15_minutes`.
 
 ## Screens and the calls they need
 
@@ -254,6 +263,7 @@ Authorization: Bearer 6q9w...Uff8
      "detail_path": "/api/reports/a41d7e0c93b25f18/citations/C2", "replayed": false}
   ],
   "trace": [
+    {"step": "guardrail", "check": "moderation", "by": "OpenAI moderation", "flagged": false, "categories": []},
     {"step": "interpret", "technique": "structured output + clarification prompt", "by": "model", "interpretation": "..."},
     {"step": "check_plan", "by": "code", "added_from_question": [], "conflicts": []},
     {"step": "decide", "by": "code", "status": "answered", "fiscal_years": [2023], "route": "live"},

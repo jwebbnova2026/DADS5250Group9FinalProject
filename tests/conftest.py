@@ -78,8 +78,16 @@ def make_dataset(tmp_path):
 class FakeModel:
     """Scripted stand-in for the OpenAI client. Each call pops the next response."""
 
-    def __init__(self, responses):
+    def __init__(self, responses, moderation=None):
         self.responses, self.requests = list(responses), []
+        self.moderation, self.moderated = moderation, []
+
+    def moderate(self, text):
+        """Not flagged unless the test says so; an Exception instance is raised (the check is down)."""
+        self.moderated.append(text)
+        if isinstance(self.moderation, Exception):
+            raise self.moderation
+        return self.moderation or {"flagged": False, "categories": []}
 
     def complete(self, messages, tools=None, response_format=None):
         self.requests.append({"messages": messages, "tools": tools, "response_format": response_format})
@@ -121,13 +129,13 @@ def make_client(tmp_path):
     """
 
     def _make(key="test-key", runs_per_day=40, cap=4, scripts=None, dataset=None, live=False, transport=None,
-              max_tool_calls=6, tools=None):
+              max_tool_calls=6, tools=None, moderation=None):
         settings = Settings(openai_api_key=key, demo_accounts={"researcher_a": "pw-a", "researcher_b": "pw-b"},
                             invite_code="test-invite", max_model_calls_per_run=cap,
                             model_runs_per_day=runs_per_day, db_path=str(tmp_path / "test.db"),
                             live_sources=live, max_tool_calls_per_run=max_tool_calls)
         queue = list(scripts or [])
-        factory = lambda s: FakeModel(queue.pop(0) if queue else [])  # noqa: E731
+        factory = lambda s: FakeModel(queue.pop(0) if queue else [], moderation)  # noqa: E731
         transport = transport or (RecordedTransport(FIXTURES) if live else None)
         return TestClient(create_app(settings, dataset=dataset, model_factory=factory, transport=transport, tools=tools))
 
