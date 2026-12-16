@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 SPENDING_OVER_TIME = "https://api.usaspending.gov/api/v2/search/spending_over_time/"
 
@@ -41,19 +41,25 @@ STATE_NAMES = {
 
 
 # ---------------------------------------------------------------- scope and request plan
+# Every model refuses unknown fields: a county, a recipient or a calendar year that the request
+# cannot express must fail validation, never be dropped while the statewide figure is fetched.
 
-class Program(BaseModel):
+class _Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class Program(_Strict):
     assistance_listings: list[str] = Field(min_length=1)
     name: str
 
 
-class Period(BaseModel):
+class Period(_Strict):
     fiscal_year: int = Field(ge=2008, le=2100)  # USAspending search starts at 2007-10-01 (FY2008)
     quarter: int | None = Field(default=None, ge=1, le=4)
     month: int | None = Field(default=None, ge=1, le=12)
 
 
-class Geography(BaseModel):
+class Geography(_Strict):
     basis: Literal["recipient_location", "place_of_performance", "national"]
     states: list[str] = []
 
@@ -76,7 +82,7 @@ class Geography(BaseModel):
         return self
 
 
-class Scope(BaseModel):
+class Scope(_Strict):
     """One figure's full scope. The same fields are used in the plan, the request and the observation."""
     program: Program
     agency: dict | None = None
@@ -86,7 +92,7 @@ class Scope(BaseModel):
     other_filters: list[str] = []
 
 
-class RequestPlan(BaseModel):
+class RequestPlan(_Strict):
     operation: Literal["values", "compare_places", "compare_years", "combined"]
     required_scopes: list[Scope] = Field(min_length=1)
 

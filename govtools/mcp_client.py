@@ -7,8 +7,11 @@ without starting a process per question. Tests pass an in-process server instead
 Rules:
 - A tool that refuses (allowlist, timeout, unrecorded request, malformed response) returns its
   code-written reason, which is raised here as ToolError: the question gets no figures.
-- A server that cannot start, crashes or stops answering raises McpUnavailable, and the session
-  is reset, so FallbackTools can use the direct path and the next question retries MCP.
+- A server that cannot start raises McpUnavailable before any request is sent, so FallbackTools
+  can use the direct path. A request that was sent and then times out or loses its server raises
+  ToolError instead: it may already have reached USAspending, so it is never sent again. Either
+  way the session is reset and the next question starts a new server.
+- close() stops the session, the subprocess, the event loop and its thread; it is safe to repeat.
 - The evidence is rebuilt from the structured result and checked: the response bytes must hash to
   the SHA-256 the server reported, and the request body must be the one govtools builds for the scope.
 """
@@ -49,6 +52,7 @@ class McpTools:
         self.timeout = timeout
         self._lock = threading.Lock()
         self._loop: asyncio.AbstractEventLoop | None = None
+        self._thread: threading.Thread | None = None
         self._client: Client | None = None
         self._stop: asyncio.Event | None = None
         self._holder = None
@@ -56,9 +60,11 @@ class McpTools:
     # ------------------------------------------------------------ session lifecycle
 
     def _start(self) -> None:
+        """Open the session. Any failure here happens before a request is sent: McpUnavailable."""
         if self._loop is None:
             self._loop = asyncio.new_event_loop()
-            threading.Thread(target=self._loop.run_forever, name="govtools-mcp", daemon=True).start()
+            self._thread = threading.Thread(target=self._loop.run_forever, name="govtools-mcp", daemon=True)
+            self._thread.start()
         started = threading.Event()
         failure: list[BaseException] = []
 
@@ -78,6 +84,7 @@ class McpTools:
         self._holder = asyncio.run_coroutine_threadsafe(hold(), self._loop)
         if not started.wait(self.timeout) or self._client is None:
             why = type(failure[0]).__name__ if failure else "timed out starting"
+            self._end_session()
             raise McpUnavailable(f"the govtools MCP server did not start ({why})")
 
     def _session(self) -> Client:
@@ -86,19 +93,35 @@ class McpTools:
                 self._start()
             return self._client
 
-    def _reset(self) -> None:
-        with self._lock:
-            if self._stop is not None and self._loop is not None:
-                self._loop.call_soon_threadsafe(self._stop.set)
-            self._client = None
-
-    def close(self) -> None:
-        self._reset()
+    def _end_session(self) -> None:
+        """Ask the session holder to exit (this stops the subprocess) and wait for it. Lock held or not needed."""
+        if self._stop is not None and self._loop is not None and not self._loop.is_closed():
+            self._loop.call_soon_threadsafe(self._stop.set)
         if self._holder is not None:
             try:
                 self._holder.result(self.timeout)
-            except Exception:  # noqa: BLE001
-                pass
+            except BaseException:  # noqa: BLE001  the holder reports its own failure; nothing to add here
+                self._holder.cancel()
+        self._client = self._stop = self._holder = None
+
+    def _reset(self) -> None:
+        with self._lock:
+            self._end_session()
+
+    def close(self) -> None:
+        """Stop the session, the event loop and its thread. Safe to call more than once."""
+        with self._lock:
+            self._end_session()
+            loop, thread = self._loop, self._thread
+            self._loop = self._thread = None
+        if loop is None:
+            return
+        if not loop.is_closed():
+            loop.call_soon_threadsafe(loop.stop)
+        if thread is not None:
+            thread.join(self.timeout)
+        if not loop.is_running() and not loop.is_closed():
+            loop.close()
 
     # ------------------------------------------------------------ the tool
 
@@ -106,11 +129,15 @@ class McpTools:
         body = spending_over_time_request(scope)  # NotRepresentable is raised here, before any call
         client = self._session()
         call = client.call_tool("get_obligations", {"scope": scope.model_dump(), "citation_id": citation_id})
+        future = asyncio.run_coroutine_threadsafe(call, self._loop)
         try:
-            result = asyncio.run_coroutine_threadsafe(call, self._loop).result(self.timeout)
-        except Exception as e:  # noqa: BLE001  transport failure, crash or timeout: not a tool refusal
+            result = future.result(self.timeout)
+        except Exception as e:  # noqa: BLE001  timeout, crash or lost connection after the request was sent
+            # The server may already have sent the request to USAspending, so nothing retries it: the
+            # session is reset (the next question starts a new server) and this question gets no figures.
+            future.cancel()
             self._reset()
-            raise McpUnavailable(f"the govtools MCP server stopped answering ({type(e).__name__})") from None
+            raise ToolError(f"the govtools MCP server did not answer this request ({type(e).__name__})") from None
         if result.is_error:
             text = " ".join(getattr(b, "text", "") for b in result.content).strip()
             raise ToolError(text.removeprefix(ERROR_PREFIX) or "the govtools MCP server refused the request")

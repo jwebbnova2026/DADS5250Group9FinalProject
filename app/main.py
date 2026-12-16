@@ -19,7 +19,7 @@ from pydantic import BaseModel, Field
 
 from contextlib import asynccontextmanager
 
-from govtools.http import Transport
+from govtools.http import RecordedTransport, Transport
 from govtools.tools import DirectTools, FallbackTools, Tools
 
 from . import assistant, data, live
@@ -39,6 +39,7 @@ class Settings:
     live_sources: bool = True  # kill switch for the government API tools (LIVE_SOURCES=off)
     govtools_mcp: bool = True  # call the tools through our MCP server (GOVTOOLS_MCP=off: import them directly)
     max_tool_calls_per_run: int = 6
+    govtools_replay: str = ""  # GOVTOOLS_REPLAY=<folder>: recorded USAspending responses only, never the network
     allowed_origins: list[str] = field(default_factory=lambda: ["*"])
     db_path: str = "var/app.db"
 
@@ -61,6 +62,7 @@ class Settings:
             live_sources=os.getenv("LIVE_SOURCES", "on").strip().lower() not in ("off", "0", "false", "no"),
             govtools_mcp=os.getenv("GOVTOOLS_MCP", "on").strip().lower() not in ("off", "0", "false", "no"),
             max_tool_calls_per_run=int(os.getenv("MAX_TOOL_CALLS_PER_RUN", "6")),
+            govtools_replay=os.getenv("GOVTOOLS_REPLAY", "").strip(),
             allowed_origins=[o.strip() for o in os.getenv("ALLOWED_ORIGINS", "*").split(",") if o.strip()],
             db_path=db if Path(db).is_absolute() else str(ROOT / db),
         )
@@ -145,21 +147,37 @@ def source_info(ds: data.Dataset) -> dict:
     }
 
 
+def replay_folder(settings: Settings) -> Path | None:
+    """The GOVTOOLS_REPLAY folder, resolved once (relative paths are from the repository root)."""
+    if not settings.govtools_replay:
+        return None
+    folder = Path(settings.govtools_replay)
+    folder = (folder if folder.is_absolute() else ROOT / folder).resolve()
+    if not (folder / "index.json").is_file():
+        raise RuntimeError(f"GOVTOOLS_REPLAY={settings.govtools_replay} has no index.json; "
+                           "the app will not fall back to the network")
+    return folder
+
+
 def create_app(settings: Settings | None = None, dataset: data.Dataset | None = None,
                model_factory: Callable[[Settings], assistant.ModelClient] | None = None,
                transport: Transport | None = None, tools: Tools | None = None) -> FastAPI:
     """transport: how govtools reaches USAspending (default: the network); tests pass recorded responses,
     and then the tools are called directly. tools: a ready tools object (tests pass an in-process MCP server).
-    By default the tools run in our MCP server (python -m govtools.mcp_server), with the direct path as fallback."""
+    By default the tools run in our MCP server (python -m govtools.mcp_server), with the direct path as fallback.
+    settings.govtools_replay names a folder of recorded responses: the MCP server and the direct fallback
+    both replay it, and a missing folder stops startup rather than switching to the network."""
     settings = settings or Settings.from_env()
     ds = dataset or data.default_dataset()
+    replay = replay_folder(settings) if settings.live_sources else None
+    replay_transport = RecordedTransport(replay) if replay is not None and transport is None else None
     if not settings.live_sources:
         tools = None
     elif tools is None and settings.govtools_mcp and transport is None:
-        from govtools.mcp_client import McpTools  # imported only when MCP is used
-        tools = FallbackTools(McpTools(), DirectTools())
+        from govtools.mcp_client import McpTools, stdio_server  # imported only when MCP is used
+        tools = FallbackTools(McpTools(stdio_server(replay=replay)), DirectTools(replay_transport))
     elif tools is None:
-        tools = DirectTools(transport)
+        tools = DirectTools(transport or replay_transport)
 
     @asynccontextmanager
     async def lifespan(_app):
