@@ -61,9 +61,11 @@ def program_catalog() -> dict[str, str]:
 
 
 CATALOG = program_catalog()
-LISTING = r"(?<![\d.])(\d{2}\.\d{3})(?![\d.])"
-PROGRAM_NAMES = {"drinking water state revolving fund": "66.468", "drinking water srf": "66.468", "dwsrf": "66.468",
-                 "clean water state revolving fund": "66.458", "clean water srf": "66.458", "cwsrf": "66.458"}
+# A listing may end a sentence ("66.458.") but may not have extra numeric parts ("66.458.1", "166.458").
+LISTING = r"(?<![\d.])(\d{2}\.\d{3})(?!\d|\.\d)"
+PROGRAM_NAMES = {r"drinking water state revolving funds?": "66.468", r"drinking water srfs?": "66.468",
+                 r"dwsrfs?": "66.468", r"clean water state revolving funds?": "66.458",
+                 r"clean water srfs?": "66.458", r"cwsrfs?": "66.458"}
 AMBIGUOUS_SRF = r"\b(revolving (loan )?funds?|srfs?)\b"
 
 
@@ -72,8 +74,8 @@ def resolve_programs(text: str) -> dict:
     when it names a revolving fund without saying which one."""
     t = text.lower()
     named = re.findall(LISTING, t)
-    for name, listing in PROGRAM_NAMES.items():
-        if re.search(rf"\b{re.escape(name)}\b", t):
+    for pattern, listing in PROGRAM_NAMES.items():
+        if re.search(rf"\b{pattern}\b", t):
             named.append(listing)
     named = list(dict.fromkeys(named))
     ambiguous = []
@@ -155,16 +157,19 @@ TO_RECIPIENTS = r"recipients? (?:located |based )?in|to recipients|grantees? in|
 
 
 def find_basis(question: str) -> str:
+    """Which location the question means. Both at once ("recipients in CA doing work in TX") is "mixed",
+    which no single scope can carry yet, so it is declined."""
     t = question.lower()
-    if re.search(PERFORMED, t):
-        return "place_of_performance"
-    if re.search(TO_RECIPIENTS, t):
-        return "recipient_location"
-    return "unspecified"
+    performed, recipients = bool(re.search(PERFORMED, t)), bool(re.search(TO_RECIPIENTS, t))
+    if performed and recipients:
+        return "mixed"
+    return "place_of_performance" if performed else "recipient_location" if recipients else "unspecified"
 
 
 MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october",
           "november", "december"]
+MONTH_ABBR = {"jan": 1, "feb": 2, "mar": 3, "apr": 4, "jun": 6, "jul": 7, "aug": 8, "sep": 9, "sept": 9,
+              "oct": 10, "nov": 11, "dec": 12}
 QUARTER_WORDS = {"first": 1, "1st": 1, "second": 2, "2nd": 2, "third": 3, "3rd": 3, "fourth": 4, "4th": 4}
 
 
@@ -178,7 +183,10 @@ def find_periods(question: str) -> tuple[list[int], list[int]]:
         if name == "may":  # "may" is usually the verb
             if re.search(r"\b(in|of|during) may\b|\bmay (of )?(fy ?)?'?\d{2,4}\b", t):
                 months.add(n)
-        elif re.search(rf"\b{name}\b|\b{name[:3]}\.? (?:fy ?)?'?\d{{2,4}}\b", t):
+        elif re.search(rf"\b{name}\b", t):
+            months.add(n)
+    for abbr, n in MONTH_ABBR.items():  # "Jan. of FY2023", "oct 2022", "in sept"
+        if re.search(rf"\b{abbr}\b\.?(?=\s*(?:of\b|in\b|,|'|\d|fy))|\b(?:in|during|of)\s+{abbr}\b", t):
             months.add(n)
     return sorted(quarters), sorted(months)
 
@@ -195,12 +203,26 @@ def extract_years(t: str) -> list[int]:
     return sorted(years)
 
 
-def find_operation(t: str, states: list[str], years: list[int]) -> str:
-    if len(states) >= 2 and re.search(r"\bcombined|together|in total|altogether\b", t):
+COMBINE_WORDS = r"\b(combined|together|in total|altogether|sum of|added up)\b"
+COMPARE_WORDS = r"\b(compare|compared|comparison|versus|vs\.?|than|difference|change|changed|rise|rose|fall|fell|grow|grew|increase|increased|decrease|decreased)\b"
+
+
+def explicit_operation(t: str) -> str | None:
+    """"combined" or "compare" when the question says so, else None."""
+    if re.search(COMBINE_WORDS, t):
         return "combined"
-    if len(states) == 2 and re.search(r"\bcompare|versus|\bvs\.?|than|difference\b", t):
+    if re.search(COMPARE_WORDS, t):
+        return "compare"
+    return None
+
+
+def find_operation(t: str, states: list[str], years: list[int]) -> str:
+    op = explicit_operation(t)
+    if op == "combined" and len(states) >= 2:
+        return "combined"
+    if op == "compare" and len(states) == 2:
         return "compare_places"
-    if len(years) == 2 and not states and re.search(r"\bcompare|change|versus|\bvs\.?|than|difference\b", t):
+    if op == "compare" and len(years) == 2 and not states:
         return "compare_years"
     return "values"
 
@@ -221,19 +243,65 @@ FILTERS = {
     "zip_code": (r"\bzip ?codes?\b", "breakdown: zip code"),
     "by_month": (r"\b(by month|per month|monthly|each month)\b", "breakdown: by month"),
     "by_quarter": (r"\b(quarterly|by quarter|per quarter|each quarter)\b", "breakdown: by quarter"),
+    "by_award": (r"\b(by|per|each|for each) (award|grant|project|transaction)s?\b", "breakdown: by award"),
     "average": (r"\baverage|\bmean\b|\bmedian\b|\bper (award|grant|recipient|transaction|project|capita|person|resident)\b",
                 "calculation: average or per-unit figure"),
     "ranking": (r"\b(largest|biggest|smallest|highest|lowest|top \w+|rank\w*|most|least)\b", "calculation: ranking"),
     "count": (r"\bhow many\b|\bnumber of\b|\bcount of\b", "calculation: count"),
     "share": (r"\bshare of\b|\bproportion\b|\bratio\b|\bper ?cent of\b", "calculation: share or ratio"),
-    "other": (None, "another filter or calculation"),
+    "other": (None, "a recipient, period or grouping that this version cannot apply"),
 }
 
 
 def find_restrictions(question: str) -> list[str]:
-    """Filter codes for the breakdowns and calculations the question names."""
+    """Filter codes for the breakdowns and calculations the question names, plus "other" when a
+    qualifier phrase is left that nothing here recognises (Astra step 2 re-review, finding 1)."""
     t = re.sub(r"state revolving funds?", " ", question.lower())
-    return [code for code, (pattern, _) in FILTERS.items() if pattern and re.search(pattern, t)]
+    found = [code for code, (pattern, _) in FILTERS.items() if pattern and re.search(pattern, t)]
+    if unresolved_qualifiers(question):
+        found.append("other")
+    return found
+
+
+# Positive evidence (Astra step 2 re-review, finding 1): the extract answers only questions whose
+# qualifier phrases ("to ...", "for ...", "by ...", "in ...") are all recognised. Any other word in
+# such a phrase, such as a named recipient, makes the question narrower than a national total.
+KNOWN_WORDS = set("""
+the a an of and or this that these those its it our we us all any total totals overall nationwide national
+federal government u.s. united america american whole entire country
+drinking water clean state states revolving fund funds loan loans srf srfs dwsrf cwsrf capitalization grant grants
+program programs epa environmental protection agency assistance listing listings cfda
+obligation obligations obligated obligate obligating commit committed commitments award awarded spend spent spending
+funding money outlays outlay dollars
+fy fiscal year years calendar quarter quarters first second third fourth 1st 2nd 3rd 4th q1 q2 q3 q4
+last next recent recently lately around about approximately
+recipient recipients located based work performed performance place where projects grantees doing done carried
+placename
+""".split()) | set(MONTHS) | set(MONTH_ABBR) | {c.lower() for c in POSTAL}
+QUALIFIER_PREPS = {"to", "for", "by", "on", "in", "within", "at", "among", "across", "from", "per", "through"}
+PHRASE_STOPS = {"were", "was", "is", "are", "be", "been", "did", "do", "does", "got", "get", "gets", "received",
+                "receive", "went", "go", "goes", "say", "said", "show", "tell", "give", "and", "compared", "versus",
+                "vs", "than", "rose", "fell", "rise", "fall", "change", "changed", "obligate", "obligated", "spend",
+                "spent", "between", "during", "of"}
+
+
+def unresolved_qualifiers(question: str) -> list[str]:
+    """Words in qualifier phrases that are not recognised (logged only as a filter code)."""
+    t = question.lower()
+    for name in sorted(STATE_CODES, key=len, reverse=True):
+        t = re.sub(rf"\b{re.escape(name)}\b", " placename ", t)
+    tokens = re.findall(r"\$?[a-z0-9][a-z0-9.'&$,-]*|[?!;:]", t)
+    tokens = [x.rstrip(".,'") for x in tokens]
+    unknown = []
+    for i, tok in enumerate(tokens):
+        if tok not in QUALIFIER_PREPS:
+            continue
+        for word in tokens[i + 1:i + 6]:
+            if word in QUALIFIER_PREPS or word in PHRASE_STOPS or word in "?!;:":
+                break
+            if not (word in KNOWN_WORDS or re.fullmatch(r"fy'?\d{2,4}|'?\d{1,4}|\d{2}\.\d{3}|\$?[\d,.]+", word)):
+                unknown.append(word)
+    return unknown
 
 
 # ---------------------------------------------------------------- interpretation
@@ -256,7 +324,7 @@ class Interpretation(BaseModel):
     fiscal_years: list[int]
     year_basis: Literal["fiscal", "calendar", "unclear", "none"]
     states: list[StateCode]  # every state or territory named
-    geography_basis: Literal["recipient_location", "place_of_performance", "unspecified"]
+    geography_basis: Literal["recipient_location", "place_of_performance", "mixed", "unspecified"]
     quarters: list[int]  # fiscal quarters named (1-4)
     months: list[int]  # calendar months named (1-12)
     operation: Literal["values", "compare_places", "compare_years", "combined"]
@@ -371,6 +439,12 @@ def check_plan(interp: Interpretation, question: str) -> tuple[Interpretation, l
     if f["basis"] != "unspecified" and interp.geography_basis != f["basis"]:
         conflicts.append(f"location basis: question says {f['basis']}, plan says {interp.geography_basis}")
         update["geography_basis"] = f["basis"]
+    op = explicit_operation(question.lower())
+    expected = find_operation(question.lower(), f["states"], f["years"])
+    if (op == "combined" and interp.operation != "combined") or (op != "combined" and interp.operation == "combined") \
+            or (op is None and interp.operation != "values"):
+        conflicts.append(f"operation: question reads as {expected}, plan says {interp.operation}")
+        update["operation"] = expected
     if f["ambiguous_places"] and interp.clarification_reason != "ambiguous_place" and not interp.states:
         update["clarification_reason"] = "ambiguous_place"
     invented = {
@@ -428,6 +502,8 @@ def decide(i: Interpretation, coverage: tuple[int, ...], other_name: str | None 
 
     if i.topic == "other":
         return Decision("unsupported", message=f"{other_name or 'The program you asked about'} is not in the loaded data. {scope}")
+    if i.topic == "none" and i.status == "unsupported" and not i.candidate_listings:
+        return Decision("unsupported", message="That question is not about federal spending in the loaded data. " + scope)
     narrower = ([f"state: {live.STATE_NAMES[s].removeprefix('the ')} ({s})" for s in i.states]
                 + [f"quarter: Q{q}" for q in i.quarters] + [f"month: {MONTHS[m - 1].title()}" for m in i.months if 1 <= m <= 12]
                 + [FILTERS[c][1] for c in i.unsupported_filters])
@@ -441,9 +517,6 @@ def decide(i: Interpretation, coverage: tuple[int, ...], other_name: str | None 
     if missing and i.year_basis in ("fiscal", "unclear"):
         miss = ", ".join(f"FY{y}" for y in missing)
         return Decision("unsupported", message=f"The extract does not contain {miss}. {scope}")
-    if i.topic == "none" and i.status == "unsupported" and not i.candidate_listings:
-        return Decision("unsupported", message="That question is not about federal spending in the loaded data. " + scope)
-
     if i.topic == "none":
         return ask("ambiguous_program" if i.candidate_listings else "missing_program")
     if i.clarification_reason == "ambiguous_place":  # never fall back to a national total
@@ -484,6 +557,8 @@ def requested_plan(i: Interpretation) -> live.RequestPlan:
         raise ScopeNotPreserved("a request needs explicit federal fiscal years")
     if i.quarters or i.months:
         raise ScopeNotPreserved("quarters and months cannot be requested in this version")
+    if i.geography_basis == "mixed":
+        raise ScopeNotPreserved("recipient location and place of performance cannot be combined in one request")
     if i.unsupported_filters:
         raise ScopeNotPreserved("these filters cannot be requested: " + ", ".join(i.unsupported_filters))
     if i.clarification_reason == "ambiguous_place":
@@ -498,7 +573,11 @@ def requested_plan(i: Interpretation) -> live.RequestPlan:
         geos = [live.Geography(basis=basis, states=[s]) for s in states]
     scopes = [live.Scope(program=DWSRF_PROGRAM, period=live.Period(fiscal_year=y), geography=g)
               for g in geos for y in sorted(set(i.fiscal_years))]
-    return live.RequestPlan(operation=i.operation, required_scopes=scopes)
+    plan = live.RequestPlan(operation=i.operation, required_scopes=scopes)
+    problem = live.plan_problem(plan)
+    if problem:
+        raise ScopeNotPreserved(problem)
+    return plan
 
 
 def extract_covers(plan: live.RequestPlan, coverage: tuple[int, ...]) -> bool:
@@ -525,10 +604,24 @@ TOOLS = [
 ]
 
 
+TOOL_NAMES = {t["function"]["name"] for t in TOOLS}
+
+
+def valid_tool_args(name: str, args, allowed: list[int]) -> list[int] | None:
+    """The fiscal years, if the call is a known tool with exactly its own arguments; otherwise None."""
+    if name not in TOOL_NAMES or not isinstance(args, dict) or set(args) != {"fiscal_years"}:
+        return None
+    years = args["fiscal_years"]
+    if not isinstance(years, list) or not years or any(type(y) is not int or y not in allowed for y in years):
+        return None
+    return sorted(set(years))
+
+
 def run_tool(name: str, args: dict, ds: data.Dataset, allowed: list[int]) -> dict:
-    years = args.get("fiscal_years")
-    if not isinstance(years, list) or not years or any(y not in allowed for y in years):
-        return {"error": f"fiscal_years must be a non-empty subset of {allowed}"}
+    years = valid_tool_args(name, args, allowed)
+    if years is None:
+        return {"error": f"call get_fiscal_year_totals or get_data_caveats with exactly {{'fiscal_years': [...]}}, "
+                         f"a non-empty subset of {allowed}"}
     years = sorted(set(years))
     if name == "get_fiscal_year_totals":
         # The model never sees figures: code writes every factual sentence from these totals.
@@ -754,10 +847,14 @@ def run_question(question: str, ds: data.Dataset, model: CappedModel | None = No
                     except json.JSONDecodeError:
                         args = {}
                     result = run_tool(c["name"], args, ds, years)
+                    checked = valid_tool_args(c["name"], args, years)
+                    # The visible trace holds validated fields only, never the model's raw arguments.
                     trace.append({"step": "tool_call", "technique": "tool calling", "by": "model",
-                                  "tool": c["name"], "arguments": args, "result": result})
-                    if c["name"] == "get_fiscal_year_totals" and "error" not in result:
-                        covered |= set(args["fiscal_years"])
+                                  "tool": c["name"] if c["name"] in TOOL_NAMES else "unknown tool",
+                                  "arguments": {"fiscal_years": checked} if checked else "rejected: not the tool's exact arguments",
+                                  "result": result})
+                    if c["name"] == "get_fiscal_year_totals" and checked:
+                        covered |= set(checked)
                     messages.append({"role": "tool", "tool_call_id": c["id"], "content": json.dumps(result)})
         except CallCapReached as e:
             trace.append({"step": "retrieve", "by": "model", "stopped": str(e)})

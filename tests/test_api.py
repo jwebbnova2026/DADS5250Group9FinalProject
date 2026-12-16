@@ -188,3 +188,41 @@ def test_a_model_claim_never_reaches_the_refusal_or_trace(make_client):
     assert rep["status"] == "unsupported" and "breakdown: county" in rep["unsupported_reason"]
     body = str(rep)
     assert claim not in body and "9,999" not in body
+
+
+@pytest.mark.parametrize("q", ["DWSRF obligations to the Navajo Nation in FY2023?", "DWSRF obligations Jan. of FY2023?",
+                               "DWSRF obligations by award in FY2023?"])
+def test_timeouts_never_answer_an_unrecognised_qualifier_nationally(make_client, q):
+    """Astra step 2 re-review, finding 1."""
+    def timeout(_messages):
+        raise TimeoutError("simulated model timeout")
+
+    c = make_client(scripts=[[timeout]])
+    h = login(c)
+    c.post("/api/invite", headers=h, json={"code": "test-invite"})
+    rep = ask(c, h, q=q)
+    assert rep["mode"] == "offline" and rep["status"] in ("unsupported", "needs_clarification")
+    assert rep["answer"] is None and rep["chart"]["bars"] == [] and "$" not in str(rep.get("unsupported_reason"))
+    assert not [t for t in rep["trace"] if t["step"] == "tool_call"]
+
+
+def test_unvalidated_tool_arguments_never_reach_the_trace(make_client):
+    """Astra step 2 re-review, finding 4."""
+    import json
+    claim = "Obligations were $9,999,999 according to EPA."
+    noted = {"content": None, "tool_calls": [{"id": "c1", "name": "get_fiscal_year_totals",
+                                               "arguments": json.dumps({"fiscal_years": [2023], "note": claim})}]}
+    unknown = {"content": None, "tool_calls": [{"id": "c2", "name": claim, "arguments": json.dumps({"fiscal_years": [2023]})}]}
+    good = {"content": None, "tool_calls": [{"id": "c3", "name": "get_fiscal_year_totals",
+                                              "arguments": json.dumps({"fiscal_years": [2023]})}]}
+    c = make_client(scripts=[[interp(fiscal_years=[2023]), noted, unknown, good, final("DONE")]], cap=5)
+    h = login(c)
+    c.post("/api/invite", headers=h, json={"code": "test-invite"})
+    rep = ask(c, h, q="DWSRF obligations in FY2023?")
+    reopened = c.get(f"/api/reports/{rep['report_id']}", headers=h).json()
+    for body in (rep, reopened):
+        assert claim not in json.dumps(body) and "9,999,999" not in json.dumps(body)
+    calls = [t for t in rep["trace"] if t["step"] == "tool_call"]
+    assert [t["arguments"] for t in calls] == ["rejected: not the tool's exact arguments"] * 2 + [{"fiscal_years": [2023]}]
+    assert calls[1]["tool"] == "unknown tool" and "error" in calls[0]["result"]
+    assert rep["status"] == "answered" and rep["evidence_by"] == "model" and "$5,733,901,617.00" in rep["answer"]
