@@ -17,6 +17,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
+from govtools.http import Fetcher, Transport
+
 from . import assistant, data, live
 from .store import Store
 
@@ -31,6 +33,8 @@ class Settings:
     invite_code: str = ""
     max_model_calls_per_run: int = 4
     model_runs_per_day: int = 40
+    live_sources: bool = True  # kill switch for the government API tools (LIVE_SOURCES=off)
+    max_tool_calls_per_run: int = 6
     allowed_origins: list[str] = field(default_factory=lambda: ["*"])
     db_path: str = "var/app.db"
 
@@ -50,6 +54,8 @@ class Settings:
             invite_code=os.getenv("INVITE_CODE", "").strip(),
             max_model_calls_per_run=int(os.getenv("MAX_MODEL_CALLS_PER_RUN", "4")),
             model_runs_per_day=int(os.getenv("MODEL_RUNS_PER_DAY", "40")),
+            live_sources=os.getenv("LIVE_SOURCES", "on").strip().lower() not in ("off", "0", "false", "no"),
+            max_tool_calls_per_run=int(os.getenv("MAX_TOOL_CALLS_PER_RUN", "6")),
             allowed_origins=[o.strip() for o in os.getenv("ALLOWED_ORIGINS", "*").split(",") if o.strip()],
             db_path=db if Path(db).is_absolute() else str(ROOT / db),
         )
@@ -135,9 +141,12 @@ def source_info(ds: data.Dataset) -> dict:
 
 
 def create_app(settings: Settings | None = None, dataset: data.Dataset | None = None,
-               model_factory: Callable[[Settings], assistant.ModelClient] | None = None) -> FastAPI:
+               model_factory: Callable[[Settings], assistant.ModelClient] | None = None,
+               transport: Transport | None = None) -> FastAPI:
+    """transport: how govtools reaches USAspending (default: the network). Tests pass recorded responses."""
     settings = settings or Settings.from_env()
     ds = dataset or data.default_dataset()
+    fetcher = Fetcher(transport) if settings.live_sources else None
     store = Store(settings.db_path, settings.demo_accounts)
     model_factory = model_factory or (lambda s: assistant.OpenAIClient(s.openai_api_key, s.openai_model))
 
@@ -194,7 +203,11 @@ def create_app(settings: Settings | None = None, dataset: data.Dataset | None = 
     def topic():
         return {"name": assistant.TOPIC_NAME, "reference_question":
                 "How much did the federal government obligate for the Drinking Water State Revolving Fund in FY2022 and FY2023?",
-                "source": source_info(ds)}
+                "source": source_info(ds),
+                "live_sources": {"enabled": fetcher is not None, "programs": dict(live.KNOWN_PROGRAMS),
+                                 "first_fiscal_year": assistant.FIRST_LIVE_FY,
+                                 "last_fiscal_year": assistant.last_complete_fy(),
+                                 "max_requests_per_question": settings.max_tool_calls_per_run}}
 
     @app.post("/api/ask")
     def ask(body: AskIn, user: dict = Depends(current_user)):
@@ -219,13 +232,32 @@ def create_app(settings: Settings | None = None, dataset: data.Dataset | None = 
             mode, note = "model", f"Answered with {settings.openai_model}, capped at {settings.max_model_calls_per_run} calls."
 
         model = assistant.CappedModel(model_factory(settings), settings.max_model_calls_per_run) if mode == "model" else None
+        run = lambda m: assistant.run_question(body.question.strip(), ds, m, prior_q, prior_c,  # noqa: E731
+                                               fetcher=fetcher, max_tool_calls=settings.max_tool_calls_per_run)
         try:
-            result = assistant.run_question(body.question.strip(), ds, model, prior_q, prior_c)
+            result = run(model)
         except Exception as e:  # network or provider failure: answer offline rather than fail the demo
             if model is None:
                 raise
             note = f"Model call failed ({type(e).__name__}); the free offline interpreter answered instead."
-            mode, result = "offline", assistant.run_question(body.question.strip(), ds, None, prior_q, prior_c)
+            mode, result = "offline", run(None)
+
+        if result.get("route") == "live":  # figures from the government tools: the live report shape
+            if result["status"] == "answered":
+                report, used = live.build_live_report(
+                    body.question.strip(), result["plan"], result["evidence"], ds, mode=mode, mode_note=note,
+                    trace=result["trace"], model_calls=result["model_calls"],
+                    max_tool_calls=settings.max_tool_calls_per_run)
+            else:  # a request failed: no figures, nothing to cite
+                report, used = live.failed_live_report(
+                    body.question.strip(), result["plan"], result["message"], mode=mode, mode_note=note,
+                    trace=result["trace"], model_calls=result["model_calls"],
+                    tool_calls=sum(t["step"] == "tool_call" for t in result["trace"]),
+                    max_tool_calls=settings.max_tool_calls_per_run), []
+            report["combined_question"] = result["combined_question"]
+            report["follows_up"] = body.follow_up_to
+            store.save_report(user["username"], report, used)
+            return report
 
         if result.get("tool_fallback"):
             note += " The model did not retrieve every year's totals with its tool, so code retrieved them (tool fallback)."

@@ -1,0 +1,207 @@
+"""Live answers through /api/ask (expansion plan build step 3). Offline: recorded USAspending responses."""
+
+import json
+
+import pytest
+
+from app import assistant
+from app.main import Settings
+from govtools.http import RecordedTransport, ToolError
+from tests.conftest import FIXTURES, interp, login
+from tests.test_live_reports import QUESTION as ADAM_Q
+from tests.test_live_reports import doc_example, no_figures
+
+CWSRF_Q = "What were Clean Water State Revolving Fund obligations in FY2023?"
+
+
+def ask(c, h, q, **kw):
+    return c.post("/api/ask", headers=h, json={"question": q, **kw}).json()
+
+
+def tool_calls(rep):
+    return [t for t in rep["trace"] if t["step"] == "tool_call"]
+
+
+def scopes(rep):
+    return [s for s in rep.get("request_plan", {}).get("required_scopes", [])]
+
+
+@pytest.fixture
+def live_client(make_client):
+    c = make_client(live=True)
+    return c, login(c)
+
+
+# ---------------------------------------------------------------- answers
+
+def test_adams_question_is_answered_live_exactly_as_the_lovable_example(live_client):
+    c, h = live_client
+    rep = ask(c, h, ADAM_Q, use_model=False)
+    doc = doc_example(1)
+    assert rep["report_kind"] == "live" and rep["status"] == "answered" and rep["mode"] == "offline"
+    for key in ("answer", "request_plan", "observations", "comparison", "chart"):
+        assert rep[key] == doc[key], key
+    assert [t["tool"] for t in tool_calls(rep)] == ["get_obligations"] * 2 and rep["tool_calls"] == 2
+    detail = c.get(f"/api/reports/{rep['report_id']}/citations/C2", headers=h).json()
+    assert detail["response_sha256"].startswith("4083af25") and detail["observations"][0]["amount"] == "477261000.00"
+    assert c.get(f"/api/reports/{rep['report_id']}", headers=h).json()["observations"] == rep["observations"]
+
+
+def test_the_second_program_is_answered_live(live_client):
+    c, h = live_client
+    rep = ask(c, h, CWSRF_Q, use_model=False)
+    assert rep["report_kind"] == "live" and rep["status"] == "answered"
+    assert rep["answer"] == ("Federal obligations for the Clean Water State Revolving Fund (CWSRF), Assistance Listing "
+                             "66.458, nationwide were $2,619,834,180.00 in FY2023 [C1].")
+    [o] = rep["observations"]
+    assert o["amount"] == "2619834180.00" and o["check"]["status"] == "not_checked"
+    assert [b["observation_id"] for b in rep["chart"]["bars"]] == ["O1"]
+    detail = c.get(f"/api/reports/{rep['report_id']}/citations/C1", headers=h).json()
+    assert detail["response_sha256"].startswith("0838b044") and detail["request_body"]["filters"]["program_numbers"] == ["66.458"]
+
+
+def test_combined_states_take_one_request(live_client):
+    c, h = live_client
+    rep = ask(c, h, "DWSRF obligations to recipients in California and Texas combined in FY2023", use_model=False)
+    assert rep["status"] == "answered" and len(tool_calls(rep)) == 1
+    assert [o["amount"] for o in rep["observations"]] == ["790377922.00"]
+    assert rep["observations"][0]["check"]["status"] == "matched"
+
+
+def test_the_model_path_answers_live_with_one_model_call(make_client):
+    c = make_client(live=True, scripts=[[interp(topic="cwsrf", fiscal_years=[2023])]])
+    h = login(c)
+    c.post("/api/invite", headers=h, json={"code": "test-invite"})
+    rep = ask(c, h, CWSRF_Q)
+    assert rep["mode"] == "model" and rep["model_calls"] == 1 and rep["status"] == "answered"
+    assert rep["observations"][0]["amount"] == "2619834180.00"
+
+
+def test_the_reference_question_still_uses_the_verified_extract(live_client):
+    c, h = live_client
+    rep = ask(c, h, "How much did the federal government obligate for the Drinking Water State Revolving Fund in "
+                    "FY2022 and FY2023?", use_model=False)
+    assert rep["report_kind"] == "extract" and rep["status"] == "answered" and tool_calls(rep)
+    assert all(t["tool"] == "get_fiscal_year_totals" for t in tool_calls(rep))
+    assert "$5,733,901,617.00 in FY2023" in rep["answer"]
+
+
+# ---------------------------------------------------------------- scope is kept or the question declined
+
+@pytest.mark.parametrize("q", ["what were dwsrf obligations in ca in fy2023?", "DWSRF OBLIGATIONS IN CALIFORNIA IN FY2023?"])
+def test_a_state_question_after_a_timeout_gets_that_state_never_the_national_total(make_client, q):
+    def timeout(_messages):
+        raise TimeoutError("simulated model timeout")
+
+    c = make_client(live=True, scripts=[[timeout]])
+    h = login(c)
+    c.post("/api/invite", headers=h, json={"code": "test-invite"})
+    rep = ask(c, h, q)
+    assert rep["mode"] == "offline" and rep["report_kind"] == "live" and rep["status"] == "answered"
+    assert [s["geography"] for s in scopes(rep)] == [{"basis": "recipient_location", "states": ["CA"]}]
+    assert rep["observations"][0]["amount"] == "313116922.00"
+
+
+@pytest.mark.parametrize("q", ["DWSRF obligations to the Navajo Nation in FY2023?", "DWSRF obligations Jan. of FY2023?",
+                               "DWSRF obligations by award in FY2023?", "DWSRF obligations in me in FY2023?",
+                               "DWSRF obligations in Q1 of FY2023 in California",
+                               "DWSRF obligations to recipients in California doing work in Texas in FY2023",
+                               "Compare DWSRF and CWSRF obligations in FY2023", "DWSRF outlays in California in FY2023",
+                               "DWSRF obligations in FY2007?", "Obligations for Assistance Listing 20.507 in FY2023?"])
+def test_narrower_or_unrepresentable_questions_never_reach_the_tools(live_client, q):
+    c, h = live_client
+    rep = ask(c, h, q, use_model=False)
+    assert rep["status"] in ("unsupported", "needs_clarification")
+    assert not tool_calls(rep) and not rep.get("observations") and rep.get("answer") is None
+    assert no_figures(rep.get("unsupported_reason")) and no_figures(rep.get("clarification_question"))
+
+
+def test_the_current_fiscal_year_is_declined_as_incomplete(live_client):
+    c, h = live_client
+    fy = assistant.last_complete_fy() + 1
+    rep = ask(c, h, f"DWSRF obligations in FY{fy}?", use_model=False)
+    assert rep["status"] == "unsupported" and "has not ended" in rep["unsupported_reason"] and not tool_calls(rep)
+
+
+def test_a_question_needing_more_requests_than_the_limit_is_declined_up_front(live_client):
+    c, h = live_client
+    rep = ask(c, h, "DWSRF obligations in California, Texas, Ohio and Florida in FY2022 and FY2023", use_model=False)
+    assert rep["status"] == "unsupported" and "8 USAspending requests" in rep["unsupported_reason"]
+    assert not tool_calls(rep)
+
+
+def test_a_model_plan_naming_the_wrong_program_is_never_fetched(make_client):
+    c = make_client(live=True, scripts=[[interp(topic="dwsrf", fiscal_years=[2023])]])
+    h = login(c)
+    c.post("/api/invite", headers=h, json={"code": "test-invite"})
+    rep = ask(c, h, CWSRF_Q)
+    check = next(t for t in rep["trace"] if t["step"] == "check_plan")
+    assert any(x.startswith("program:") for x in check["conflicts"])
+    assert rep["status"] == "needs_clarification" and not tool_calls(rep)
+
+
+# ---------------------------------------------------------------- failures never give part of an answer
+
+class FailsOn:
+    """Recorded responses, except that requests for one state fail."""
+
+    def __init__(self, state):
+        self.inner, self.state = RecordedTransport(FIXTURES), state
+
+    def post_json(self, url, body, timeout):
+        if any(loc["state"] == self.state for loc in body["filters"].get("recipient_locations", [])):
+            raise ToolError("USAspending could not be reached (TimeoutError)")
+        return self.inner.post_json(url, body, timeout)
+
+
+def test_one_failed_request_withholds_the_whole_comparison(make_client):
+    c = make_client(live=True, transport=FailsOn("TX"))
+    h = login(c)
+    rep = ask(c, h, ADAM_Q, use_model=False)
+    assert rep["report_kind"] == "live" and rep["status"] == "unsupported"
+    assert rep["observations"] == [] and rep["chart"] is None and rep["citations"] == []
+    assert "Texas" in rep["unsupported_reason"] and no_figures(rep["unsupported_reason"])
+    assert [("error" in t["result"]) for t in tool_calls(rep)] == [False, True]
+    assert "313,116,922" not in json.dumps(rep)
+    assert c.get(f"/api/reports/{rep['report_id']}/citations/C1", headers=h).status_code == 404
+    assert c.get(f"/api/reports/{rep['report_id']}", headers=h).json()["status"] == "unsupported"
+
+
+def test_an_unrecorded_state_is_declined_offline(live_client):
+    c, h = live_client
+    rep = ask(c, h, "DWSRF obligations in New York in FY2023?", use_model=False)
+    assert rep["report_kind"] == "live" and rep["status"] == "unsupported" and rep["observations"] == []
+
+
+# ---------------------------------------------------------------- the kill switch
+
+def test_with_live_sources_off_only_the_extract_answers(make_client):
+    c = make_client(live=False)
+    h = login(c)
+    for q in (CWSRF_Q, "what were dwsrf obligations in ca in fy2023?"):
+        rep = ask(c, h, q, use_model=False)
+        assert rep["status"] == "unsupported" and not tool_calls(rep)
+    assert c.get("/api/topic").json()["live_sources"]["enabled"] is False
+
+
+def test_live_sources_off_from_the_environment(monkeypatch):
+    monkeypatch.setenv("LIVE_SOURCES", "off")
+    assert Settings.from_env().live_sources is False
+    monkeypatch.setenv("LIVE_SOURCES", "on")
+    assert Settings.from_env().live_sources is True
+
+
+def test_topic_lists_what_live_sources_cover(live_client):
+    c, _ = live_client
+    info = c.get("/api/topic").json()["live_sources"]
+    assert info["enabled"] is True and info["programs"]["66.458"].startswith("Clean Water")
+    assert info["first_fiscal_year"] == 2008 and info["last_fiscal_year"] == assistant.last_complete_fy()
+    assert info["max_requests_per_question"] == 6
+
+
+def test_the_year_clarification_names_the_live_years(live_client):
+    c, h = live_client
+    rep = ask(c, h, "How much did the DWSRF obligate?", use_model=False)
+    assert rep["status"] == "needs_clarification"
+    assert f"FY2008 to FY{assistant.last_complete_fy()}" in rep["clarification_question"]
+    assert "extract" not in rep["clarification_question"]

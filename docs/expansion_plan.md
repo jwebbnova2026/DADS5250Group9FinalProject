@@ -1,6 +1,6 @@
 # Expansion plan: live tools and guardrails (branch `expand-capabilities`)
 
-**Status: DRAFT 3, approved by Astra's third review.** Build step 1 (the report contract: `app/live.py`, the `evidence` table, the citation route) is committed (`351b445`) and approved in Astra's re-review. Build step 2 (shared scope, contradiction checks, code-written clarifications, in `app/assistant.py` and `app/prompts.py`) is committed (`55d86bb`). The fixes from Astra's step 2 review are in `f54c363`, which Astra's re-review kept, and the re-review fixes follow it (section 19). Later steps are not built. Draft 2 answered Astra's first review (`docs/Archive/expansion-plan-review.md` in the main project folder). Draft 3 answers the second (`docs/Archive/expansion-plan-review-2.md`). The last section maps each finding to the section that answers it. Items marked **[DECIDE]** need the team.
+**Status: DRAFT 3, approved by Astra's third review.** Build step 1 (the report contract: `app/live.py`, the `evidence` table, the citation route) is committed (`351b445`) and approved in Astra's re-review. Build step 2 (shared scope, contradiction checks, code-written clarifications, in `app/assistant.py` and `app/prompts.py`) is committed (`55d86bb`). The fixes from Astra's step 2 review are in `f54c363`, which Astra's re-review kept, and the re-review fixes are in `168fcf6` (section 19). Build step 3 (`govtools` and live answers through `POST /api/ask`) is built and waiting for Astra's review (section 20). Later steps are not built. Draft 2 answered Astra's first review (`docs/Archive/expansion-plan-review.md` in the main project folder). Draft 3 answers the second (`docs/Archive/expansion-plan-review-2.md`). The last section maps each finding to the section that answers it. Items marked **[DECIDE]** need the team.
 
 ## 1. Goal and invariants
 
@@ -252,3 +252,42 @@ Verdict: keep `f54c363`, and tighten scope validation before live answers are en
 | 2. A listing number at the end of a sentence ("66.458.") and the plural "Clean Water State Revolving Funds" were missed | The listing pattern accepts sentence punctuation after the number but still rejects extra numeric parts (`66.458.1`, `166.458`). SRF names match singular and plural. Tests cover the first question, a clarification reply of `66.458.`, and the plural name. None of them fetches DWSRF evidence. |
 | 3. A wrong `combined` or `compare` operation passed, and a question using both location bases became two work-location totals | `check_plan` compares explicit compare or combined wording with the model's operation and corrects it from the question, reporting a conflict. `find_basis` returns `mixed` when a question names both recipient location and place of performance, and `requested_plan` declines it before anything else about the places. Tests cover the wrong model operation, the correct offline interpretation, and the mixed question. |
 | 4. Unvalidated tool arguments (a scripted `note` with a dollar claim) reached the displayed trace | `run_tool` runs a tool only when the name is known and the arguments are exactly its fields. The trace shows validated arguments only. Anything else shows "rejected: not the tool's exact arguments", and an unknown name shows "unknown tool". The API test checks the full response and the reopened report for the scripted claim. |
+
+## 20. Build step 3 as built (for review)
+
+**What exists now.**
+
+- **`govtools/`** at the repository root:
+  - `scope.py` holds the shared scope schema and the request rules, moved from `app/live.py`, which re-exports them.
+  - `http.py` holds the guardrails: an exact (method, URL) allowlist, https only, redirects refused, a 20-second timeout, a 1 MB response cap, a 15-minute in-process cache, and no key.
+  - `usaspending.py` holds `get_obligations(scope)`, which returns the saved request and the raw response bytes.
+- **Two transports.** `LiveTransport` (standard-library `urllib`, so no new dependency) and `RecordedTransport`, which replays `tests/fixtures/usaspending` byte for byte and refuses any request that was not recorded. `scripts/record_usaspending.py` records through the same guardrails.
+- **The second program.** The CWSRF (66.458) is in `KNOWN_PROGRAMS`. One real FY2023 nationwide request was recorded on 2026-12-16 at 04:49:36 UTC: $2,619,834,180.00.
+- **Routing in `run_question`.** The verified extract answers exactly the scopes it covers (`extract_covers`: national, whole-year DWSRF obligations for FY2022–FY2023). Any other plan that `requested_plan` can carry goes to the live tools, one request per required scope. The report is built by `live.build_live_report` and saved with its evidence. Adam's two-state question, asked through `POST /api/ask`, returns example 1's figures, plan, comparison and chart.
+
+**Choices made in this step. Astra, please check these.**
+
+1. **Code issues the live requests, not the model.** The plan already fixes every scope, so a model tool call would add a model call without adding information, and would then need checking against the plan anyway. The model's part is the interpretation, which is checked by `check_plan`. In build step 4 the same tools are served over MCP, and the model may call them there. The visible trace shows `get_obligations`, by code, with each scope's label and the result's hash.
+2. **Years.** Live requests cover FY2008 (USAspending's search floor) through the last completed fiscal year (`last_complete_fy`). The current, partial year is declined, with "has not ended", rather than shown as a full-year figure.
+3. **Limit.** A plan with more than `MAX_TOOL_CALLS_PER_RUN` (6) scopes is declined up front (section 9). It is never answered in part.
+4. **Failure.** If any request fails or is refused, the whole report is a live `unsupported` report: the plan and a code-written reason, no figures, no citations, nothing saved as evidence. The other states' figures are never shown on their own.
+5. **Kill switch now.** `LIVE_SOURCES=off` (section 10, brought forward from step 5) removes the tools. Then the app behaves exactly as before this step: states, the CWSRF and other years are declined. Existing tests run in this mode (`make_client(live=False)`, and `run_question` without a fetcher). The new tests run with recorded responses.
+6. **Default location basis.** A named state with no basis wording is requested by recipient location (section 6, still **[DECIDE]**). The answer says "to recipients in".
+7. **Programs.** One program per question. "DWSRF and CWSRF" is declined. A model plan that names a different program from the question's explicit one is a conflict, which leads to a clarification, and nothing is fetched.
+8. **Prompt.** `INTERPRET_PROMPT` now describes both programs and says that states and years are not reasons to refuse, because code checks coverage. The paid model has not been run with it yet (`python -m pytest -m live`).
+
+**Tests.** `tests/test_govtools.py` covers the allowlist, redirect, size cap, cache, malformed responses, unrecorded requests, the fixture index and the absence of secrets. A `live`-marked check confirmed on 2026-12-16 that USAspending still returns the recorded California figure. `tests/test_live_api.py` covers:
+
+- Adam's question through the API.
+- The CWSRF.
+- The combined total in one request.
+- The model path.
+- A state question after a timeout: that state is answered, never the national total.
+- Ten narrower or unrepresentable questions, none of which reaches the tools.
+- The incomplete year, and the request limit.
+- A wrong-program plan.
+- A failed Texas request, which withholds California's figure too.
+- The kill switch.
+- `/api/topic`.
+
+Two deliberate breaks, fetching only the first scope and removing the limit, each made these tests fail. The suite has 191 offline tests.

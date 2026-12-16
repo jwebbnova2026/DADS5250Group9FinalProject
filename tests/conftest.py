@@ -17,6 +17,9 @@ from fastapi.testclient import TestClient
 
 from app import data
 from app.main import Settings, create_app
+from govtools.http import RecordedTransport
+
+FIXTURES = Path(__file__).resolve().parent / "fixtures" / "usaspending"
 
 COLUMNS = ["assistance_transaction_unique_key", "assistance_award_unique_key", "award_id_fain",
            "modification_number", "action_date", "action_date_fiscal_year", "federal_action_obligation",
@@ -110,15 +113,22 @@ GOOD_TEXT = "DONE"  # the model's closing message after its tool calls; it is ne
 
 @pytest.fixture
 def make_client(tmp_path):
-    """Build an API client. `script` is a list of FakeModel responses per model run (or None)."""
+    """Build an API client. `script` is a list of FakeModel responses per model run (or None).
 
-    def _make(key="test-key", runs_per_day=40, cap=4, scripts=None, dataset=None):
+    live=False switches the government tools off (extract only). live=True replays the recorded
+    USAspending responses in tests/fixtures/usaspending; `transport` replaces them.
+    """
+
+    def _make(key="test-key", runs_per_day=40, cap=4, scripts=None, dataset=None, live=False, transport=None,
+              max_tool_calls=6):
         settings = Settings(openai_api_key=key, demo_accounts={"researcher_a": "pw-a", "researcher_b": "pw-b"},
                             invite_code="test-invite", max_model_calls_per_run=cap,
-                            model_runs_per_day=runs_per_day, db_path=str(tmp_path / "test.db"))
+                            model_runs_per_day=runs_per_day, db_path=str(tmp_path / "test.db"),
+                            live_sources=live, max_tool_calls_per_run=max_tool_calls)
         queue = list(scripts or [])
         factory = lambda s: FakeModel(queue.pop(0) if queue else [])  # noqa: E731
-        return TestClient(create_app(settings, dataset=dataset, model_factory=factory))
+        transport = transport or (RecordedTransport(FIXTURES) if live else None)
+        return TestClient(create_app(settings, dataset=dataset, model_factory=factory, transport=transport))
 
     return _make
 

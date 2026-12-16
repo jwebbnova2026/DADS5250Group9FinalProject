@@ -1,8 +1,8 @@
 """Live reports: figures fetched from the USAspending API for one question.
 
 Implements build step 1 of docs/expansion_plan.md: the report contract (sections 3-6).
-The tools that fetch evidence (govtools, the MCP server) arrive in step 3. Until then the
-evidence comes from recorded responses, and this module turns it into a report.
+The scope schema, the request rules and Evidence live in govtools (build step 3), which fetches
+the evidence; they are re-exported here. This module turns a plan and its evidence into a report.
 
 Rules (read these before changing anything):
 - Request plan: before anything is fetched, the question becomes an operation (values,
@@ -34,187 +34,19 @@ Rules (read these before changing anything):
 
 from __future__ import annotations
 
-import hashlib
 import json
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from decimal import Decimal
-from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from govtools.scope import (KNOWN_PROGRAMS, SPENDING_OVER_TIME, STATE_NAMES, Geography,  # noqa: F401  (re-exported)
+                            NotRepresentable, Period, Program, RequestPlan, Scope, plan_problem,
+                            spending_over_time_request)
+from govtools.usaspending import Evidence, evidence_problem  # noqa: F401  (re-exported)
 
 from . import data
 
-SPENDING_OVER_TIME = "https://api.usaspending.gov/api/v2/search/spending_over_time/"
-
-# Assistance Listings this step can name. Build step 3 adds names resolved by find_programs.
-KNOWN_PROGRAMS = {"66.468": "Drinking Water State Revolving Fund (DWSRF)"}
-
-STATE_NAMES = {
-    "AL": "Alabama", "AK": "Alaska", "AZ": "Arizona", "AR": "Arkansas", "CA": "California", "CO": "Colorado",
-    "CT": "Connecticut", "DE": "Delaware", "FL": "Florida", "GA": "Georgia", "HI": "Hawaii", "ID": "Idaho",
-    "IL": "Illinois", "IN": "Indiana", "IA": "Iowa", "KS": "Kansas", "KY": "Kentucky", "LA": "Louisiana",
-    "ME": "Maine", "MD": "Maryland", "MA": "Massachusetts", "MI": "Michigan", "MN": "Minnesota",
-    "MS": "Mississippi", "MO": "Missouri", "MT": "Montana", "NE": "Nebraska", "NV": "Nevada",
-    "NH": "New Hampshire", "NJ": "New Jersey", "NM": "New Mexico", "NY": "New York", "NC": "North Carolina",
-    "ND": "North Dakota", "OH": "Ohio", "OK": "Oklahoma", "OR": "Oregon", "PA": "Pennsylvania",
-    "RI": "Rhode Island", "SC": "South Carolina", "SD": "South Dakota", "TN": "Tennessee", "TX": "Texas",
-    "UT": "Utah", "VT": "Vermont", "VA": "Virginia", "WA": "Washington", "WV": "West Virginia",
-    "WI": "Wisconsin", "WY": "Wyoming", "DC": "the District of Columbia", "PR": "Puerto Rico", "GU": "Guam",
-    "VI": "the U.S. Virgin Islands", "AS": "American Samoa", "MP": "the Northern Mariana Islands",
-}
-
-
-# ---------------------------------------------------------------- scope and request plan
-
-class Program(BaseModel):
-    assistance_listings: list[str] = Field(min_length=1)
-    name: str
-
-
-class Period(BaseModel):
-    fiscal_year: int = Field(ge=2008, le=2100)  # USAspending search starts at 2007-10-01 (FY2008)
-    quarter: int | None = Field(default=None, ge=1, le=4)
-    month: int | None = Field(default=None, ge=1, le=12)
-
-
-class Geography(BaseModel):
-    basis: Literal["recipient_location", "place_of_performance", "national"]
-    states: list[str] = []
-
-    @field_validator("states")
-    @classmethod
-    def known_distinct_codes(cls, v: list[str]) -> list[str]:
-        """Postal codes are upper-cased, must be known, and may not repeat ("ca" is CA; CA, CA is refused)."""
-        codes = [c.strip().upper() for c in v]
-        unknown = [c for c in codes if c not in STATE_NAMES]
-        if unknown:
-            raise ValueError(f"unknown state code(s): {', '.join(unknown)}")
-        if len(set(codes)) != len(codes):
-            raise ValueError("a state code is repeated")
-        return codes
-
-    @model_validator(mode="after")
-    def states_match_basis(self) -> "Geography":
-        if (self.basis == "national") == bool(self.states):
-            raise ValueError("a national scope names no states; a state scope names at least one")
-        return self
-
-
-class Scope(BaseModel):
-    """One figure's full scope. The same fields are used in the plan, the request and the observation."""
-    program: Program
-    agency: dict | None = None
-    measure: Literal["obligations"] = "obligations"
-    period: Period
-    geography: Geography
-    other_filters: list[str] = []
-
-
-class RequestPlan(BaseModel):
-    operation: Literal["values", "compare_places", "compare_years", "combined"]
-    required_scopes: list[Scope] = Field(min_length=1)
-
-
-class NotRepresentable(ValueError):
-    """The first build cannot fetch this scope; the question is declined, never broadened."""
-
-
-def spending_over_time_request(scope: Scope) -> dict:
-    """The exact request body for one scope. Evidence is accepted only if its body equals this."""
-    listings = scope.program.assistance_listings
-    if len(listings) != 1 or listings[0] not in KNOWN_PROGRAMS:
-        raise NotRepresentable(f"Assistance Listing {', '.join(listings)} is not a program this version can name")
-    if scope.program.name != KNOWN_PROGRAMS[listings[0]]:
-        raise NotRepresentable(f"'{scope.program.name}' is not the name of Assistance Listing {listings[0]}")
-    if scope.period.quarter is not None or scope.period.month is not None:
-        raise NotRepresentable("quarters and months are not available in this version")
-    if scope.agency or scope.other_filters:
-        raise NotRepresentable("agency and other filters are not available in this version")
-    fy = scope.period.fiscal_year
-    filters: dict = {"program_numbers": list(scope.program.assistance_listings),
-                     "time_period": [{"start_date": f"{fy - 1}-10-01", "end_date": f"{fy}-09-30"}]}
-    locations = [{"country": "USA", "state": s} for s in scope.geography.states]
-    if scope.geography.basis == "national":
-        if locations:
-            raise NotRepresentable("a national scope cannot name states")
-    elif not locations:
-        raise NotRepresentable("a state scope must name at least one state")
-    elif scope.geography.basis == "recipient_location":
-        filters["recipient_locations"] = locations
-    else:
-        filters["place_of_performance_locations"] = locations
-    return {"group": "fiscal_year", "filters": filters}
-
-
-def plan_problem(plan: RequestPlan) -> str | None:
-    """Why the operation does not fit its scopes, or None."""
-    s = plan.required_scopes
-    if any(a == b for i, a in enumerate(s) for b in s[i + 1:]):
-        return "the same figure is requested twice"
-
-    def same(a: Scope, b: Scope, except_field: str) -> bool:
-        da, db = a.model_dump(), b.model_dump()
-        da.pop(except_field), db.pop(except_field)
-        return da == db
-
-    if plan.operation == "compare_places":
-        if len(s) != 2 or not same(s[0], s[1], "geography") or s[0].geography.basis != s[1].geography.basis \
-                or len(s[0].geography.states) != 1 or len(s[1].geography.states) != 1 \
-                or s[0].geography.states == s[1].geography.states:
-            return "a comparison between places needs two single-state figures that differ only in state"
-    elif plan.operation == "compare_years":
-        if len(s) != 2 or not same(s[0], s[1], "period") or s[0].period == s[1].period:
-            return "a change over time needs two figures that differ only in period"
-    elif plan.operation == "combined":
-        if len(s) != 1 or len(s[0].geography.states) < 2:
-            return "a combined total needs one figure covering two or more states"
-    return None
-
 
 # ---------------------------------------------------------------- evidence
-
-@dataclass
-class Evidence:
-    """One saved API request and its raw response bytes."""
-    citation_id: str
-    endpoint: str
-    method: str
-    request_body: dict
-    retrieved_at_utc: str
-    response_bytes: bytes
-
-    @property
-    def sha256(self) -> str:
-        return hashlib.sha256(self.response_bytes).hexdigest()
-
-    def response(self) -> dict:
-        return json.loads(self.response_bytes.decode("utf-8"), parse_float=Decimal, parse_int=Decimal)
-
-
-def evidence_problem(ev: Evidence) -> str | None:
-    """Why this saved response is not the fiscal-year, transaction-level result its request asks for."""
-    if ev.endpoint != SPENDING_OVER_TIME or ev.method != "POST":
-        return f"{ev.method} {ev.endpoint} is not the spending-over-time search"
-    try:
-        r = ev.response()
-    except (ValueError, UnicodeDecodeError):
-        return "the saved response is not readable JSON"
-    if r.get("group") != "fiscal_year":
-        return f"the response is grouped by {r.get('group')!r}, not by fiscal year"
-    if r.get("spending_level") != "transactions":
-        return f"the response is at the {r.get('spending_level')!r} level, not the transaction level"
-    results = r.get("results")
-    if not isinstance(results, list) or not all(isinstance(x, dict) for x in results):
-        return "the response has no list of results"
-    if any(not isinstance(x.get("time_period"), dict) or set(x["time_period"]) != {"fiscal_year"} for x in results):
-        return "the response has periods other than whole fiscal years"
-    for x in results:
-        amount = x.get("aggregated_amount")
-        # JSON numbers are parsed as Decimal; true, strings and NaN are not amounts.
-        if amount is not None and not (isinstance(amount, Decimal) and amount.is_finite()):
-            return f"the amount {amount!r} is not a number"
-    return None
-
 
 def fiscal_year_rows(response: dict, fy: int) -> list[dict]:
     return [r for r in response.get("results", []) if str(r.get("time_period", {}).get("fiscal_year")) == str(fy)]
@@ -285,14 +117,26 @@ def _unsupported(base: dict, reason: str, observations: list | None = None, cita
             "observations": observations or [], "comparison": None, "chart": None, "citations": citations or []}
 
 
+def _base(question: str, plan: RequestPlan, mode: str, mode_note: str, trace: list | None, model_calls: int,
+          tool_calls: int, max_tool_calls: int) -> dict:
+    return {"report_kind": "live", "question": question, "combined_question": question, "follows_up": None,
+            "clarification_question": None, "mode": mode, "mode_note": mode_note,
+            "request_plan": plan.model_dump(), "trace": list(trace or []), "model_calls": model_calls,
+            "tool_calls": tool_calls, "max_tool_calls": max_tool_calls}
+
+
+def failed_live_report(question: str, plan: RequestPlan, reason: str, mode: str = "model", mode_note: str = "",
+                       trace: list | None = None, model_calls: int = 0, tool_calls: int = 0,
+                       max_tool_calls: int = 6) -> dict:
+    """A live report whose retrieval failed: the plan and the code-written reason, no figures."""
+    return _unsupported(_base(question, plan, mode, mode_note, trace, model_calls, tool_calls, max_tool_calls), reason)
+
+
 def build_live_report(question: str, plan: RequestPlan, evidence: list[tuple[Scope, Evidence]], ds: data.Dataset,
                       mode: str = "model", mode_note: str = "", trace: list | None = None,
                       model_calls: int = 0, max_tool_calls: int = 6) -> tuple[dict, list[Evidence]]:
     """Build a live report from a plan and its evidence. Returns (report, evidence to save)."""
-    base = {"report_kind": "live", "question": question, "combined_question": question, "follows_up": None,
-            "clarification_question": None, "mode": mode, "mode_note": mode_note,
-            "request_plan": plan.model_dump(), "trace": list(trace or []), "model_calls": model_calls,
-            "tool_calls": len(evidence), "max_tool_calls": max_tool_calls}
+    base = _base(question, plan, mode, mode_note, trace, model_calls, len(evidence), max_tool_calls)
 
     problem = plan_problem(plan)
     if problem:

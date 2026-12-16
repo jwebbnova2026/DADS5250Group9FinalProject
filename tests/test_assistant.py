@@ -346,11 +346,19 @@ ADAM_Q = "Compare DWSRF obligations to recipients in California and Texas in FY2
 
 @pytest.mark.parametrize("q,why", [("DWSRF obligations in Q1 of FY2023?", "quarters"),
                                    ("DWSRF outlays in FY2023?", "obligations"),
-                                   ("Clean Water State Revolving Fund obligations in FY2023?", "DWSRF"),
+                                   ("Obligations for Assistance Listing 20.507 in FY2023?", "DWSRF"),
                                    ("Which recipients got DWSRF obligations in FY2023?", "filters")])
 def test_a_plan_is_refused_when_it_cannot_keep_the_question(q, why):
     with pytest.raises(assistant.ScopeNotPreserved, match=why):
         assistant.requested_plan(assistant.offline_interpret(q))
+
+
+def test_a_clean_water_question_becomes_one_clean_water_scope():
+    """Build step 3: the CWSRF can be requested; its name comes from the listing."""
+    plan = assistant.requested_plan(assistant.offline_interpret("Clean Water State Revolving Fund obligations in FY2023?"))
+    assert [s.program.assistance_listings for s in plan.required_scopes] == [["66.458"]]
+    assert plan.required_scopes[0].program.name == "Clean Water State Revolving Fund (CWSRF)"
+    assert plan.required_scopes[0].geography.basis == "national"
 
 
 def test_adams_example_becomes_exactly_two_recipient_state_scopes():

@@ -28,7 +28,12 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Literal, Protocol
 
+from datetime import date
+
 from pydantic import BaseModel, ConfigDict, ValidationError
+
+from govtools.http import Fetcher, ToolError
+from govtools.usaspending import get_obligations
 
 from . import data, live
 from .prompts import INTERPRET_PROMPT, RETRIEVE_PROMPT
@@ -84,11 +89,19 @@ def resolve_programs(text: str) -> dict:
     return {"listings": named, "ambiguous": ambiguous}
 
 
+# Programs the live tools can request (build step 3). Each has its own topic code.
+LIVE_TOPICS = {"dwsrf": "66.468", "cwsrf": "66.458"}
+
+
 def find_other_topic(text: str) -> str | None:
-    """The name of any program other than DWSRF that the text names, from the catalog."""
-    others = [x for x in resolve_programs(text)["listings"] if x != "66.468"]
+    """Why the text's program cannot be answered: a program the tools cannot request, or more than
+    one program in one question. None when it names at most one requestable program."""
+    named = resolve_programs(text)["listings"]
+    others = [x for x in named if x not in LIVE_TOPICS.values()]
     if others:
         return "; ".join(f"The {CATALOG[x]} ({x})" if x in CATALOG else f"Assistance Listing {x}" for x in others)
+    if len(named) > 1:
+        return "A question about more than one program (" + " and ".join(f"{CATALOG[x]}, {x}" for x in named) + ")"
     t = text.lower()
     for topic in _candidate_topics():
         for alias in [topic["name"], *topic["aliases"]]:
@@ -102,6 +115,8 @@ def program_topic(text: str) -> tuple[str, list[str]]:
     progs = resolve_programs(text)
     if find_other_topic(text):
         return "other", []
+    if progs["listings"] == ["66.458"]:
+        return "cwsrf", []
     if progs["listings"] == ["66.468"] or any(term in text.lower() for term in DWSRF_TERMS):
         return "dwsrf", []
     if progs["ambiguous"]:
@@ -318,7 +333,7 @@ class Interpretation(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     status: Literal["answerable", "needs_clarification", "unsupported"]
-    topic: Literal["dwsrf", "other", "none"]
+    topic: Literal["dwsrf", "cwsrf", "other", "none"]
     candidate_listings: list[ListingCode]  # Assistance Listings an ambiguous program name could mean
     measure: Literal["obligations", "outlays", "unclear"]
     fiscal_years: list[int]
@@ -427,12 +442,15 @@ def check_plan(interp: Interpretation, question: str) -> tuple[Interpretation, l
     if f["outlays"] and interp.measure != "outlays":
         conflicts.append(f"measure: question says outlays, plan says {interp.measure}")
         update["measure"] = "outlays"
-    if f["topic"] == "other" and interp.topic != "other":
-        conflicts.append(f"program: question names another program, plan says {interp.topic}")
-        update["topic"] = "other"
-    elif f["candidates"] and interp.topic == "dwsrf":
-        conflicts.append("program: question names a revolving fund without saying which, plan says dwsrf")
+    if f["topic"] in ("other", "cwsrf") and interp.topic != f["topic"]:
+        conflicts.append(f"program: question says {f['topic']}, plan says {interp.topic}")
+        update["topic"] = f["topic"]
+    elif f["candidates"] and interp.topic in LIVE_TOPICS:
+        conflicts.append(f"program: question names a revolving fund without saying which, plan says {interp.topic}")
         update.update(topic="none", candidate_listings=f["candidates"])
+    elif interp.topic == "cwsrf" and f["topic"] != "cwsrf":
+        conflicts.append(f"program: plan says cwsrf, question says {f['topic']}")
+        update["topic"] = f["topic"]
     if f["calendar"] and interp.year_basis != "calendar":
         conflicts.append(f"year basis: question says calendar year, plan says {interp.year_basis}")
         update["year_basis"] = "calendar"
@@ -471,7 +489,7 @@ def _join(items: list[str]) -> str:
     return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " or " + items[-1]
 
 
-def clarification_text(reason: str, cov: str, scope: str, candidates: list[str] = ()) -> str:
+def clarification_text(reason: str, cov: str, scope: str, candidates: list[str] = (), live_on: bool = False) -> str:
     """The clarifying question for a reason. Program names come from the catalog, not the model."""
     if reason == "ambiguous_program":
         known = [c for c in dict.fromkeys(candidates) if c in CATALOG]
@@ -486,35 +504,73 @@ def clarification_text(reason: str, cov: str, scope: str, candidates: list[str] 
     if reason == "unclear_measure":
         return "Do you mean obligations (commitments, the only measure in this dataset) or outlays (payments, not available)?"
     if reason in ("unclear_year_basis", "missing_year"):
+        if live_on:
+            return (f"Which federal fiscal year do you mean? Fiscal years run October to September; whole years from "
+                    f"FY{FIRST_LIVE_FY} to FY{last_complete_fy()} can be answered.")
         return f"Which federal fiscal year do you mean? Fiscal years run October to September; this extract has {cov}."
     if reason == "conflict":
         return f"Please restate the program, the measure (obligations) and the federal fiscal years you need. {scope}"
     return "Could you say exactly which fiscal years and measure you need?"
 
 
-def decide(i: Interpretation, coverage: tuple[int, ...], other_name: str | None = None,
-           conflicts: list[str] = ()) -> Decision:
-    """Python's rules. Every message is written here; the model's plan only selects among them."""
+FIRST_LIVE_FY = 2008  # USAspending searches start at 2007-10-01
+
+
+def last_complete_fy(today: date | None = None) -> int:
+    """The latest federal fiscal year (October to September) that has ended. The current one is partial."""
+    d = today or date.today()
+    return (d.year + 1 if d.month >= 10 else d.year) - 1
+
+
+def scope_sentence(coverage: tuple[int, ...], live_on: bool) -> str:
     labels = [f"FY{y}" for y in coverage]
     cov = labels[0] if len(labels) == 1 else ", ".join(labels[:-1]) + " and " + labels[-1]
-    scope = f"This assistant covers {TOPIC_NAME} obligations for {cov} only."
-    ask = lambda reason: Decision("needs_clarification", message=clarification_text(reason, cov, scope, i.candidate_listings))  # noqa: E731
+    if not live_on:
+        return f"This assistant covers {TOPIC_NAME} obligations for {cov} only."
+    return (f"This assistant answers federal obligations for the Drinking Water (66.468) and Clean Water (66.458) "
+            f"State Revolving Funds by federal fiscal year, FY{FIRST_LIVE_FY} to FY{last_complete_fy()}, nationwide "
+            f"or by state, from USAspending.gov. Nationwide DWSRF totals for {cov} come from the verified extract.")
 
-    if i.topic == "other":
-        return Decision("unsupported", message=f"{other_name or 'The program you asked about'} is not in the loaded data. {scope}")
+
+def decide(i: Interpretation, coverage: tuple[int, ...], other_name: str | None = None,
+           conflicts: list[str] = (), live_on: bool = False) -> Decision:
+    """Python's rules. Every message is written here; the model's plan only selects among them.
+
+    live_on: the live tools may answer (build step 3). Then states, the CWSRF and fiscal years from
+    FY2008 to the last complete year can be requested; without them only the extract answers.
+    """
+    labels = [f"FY{y}" for y in coverage]
+    cov = labels[0] if len(labels) == 1 else ", ".join(labels[:-1]) + " and " + labels[-1]
+    scope = scope_sentence(coverage, live_on)
+    ask = lambda reason: Decision("needs_clarification", message=clarification_text(reason, cov, scope, i.candidate_listings, live_on))  # noqa: E731
+
+    if i.topic == "cwsrf" and not live_on:  # only the live tools can answer the CWSRF
+        other_name = other_name or f"The {CATALOG['66.458']} (66.458)"
+    if i.topic == "other" or (i.topic == "cwsrf" and not live_on):
+        where = "available in this version" if live_on else "in the loaded data"
+        return Decision("unsupported", message=f"{other_name or 'The program you asked about'} is not {where}. {scope}")
     if i.topic == "none" and i.status == "unsupported" and not i.candidate_listings:
         return Decision("unsupported", message="That question is not about federal spending in the loaded data. " + scope)
-    narrower = ([f"state: {live.STATE_NAMES[s].removeprefix('the ')} ({s})" for s in i.states]
-                + [f"quarter: Q{q}" for q in i.quarters] + [f"month: {MONTHS[m - 1].title()}" for m in i.months if 1 <= m <= 12]
-                + [FILTERS[c][1] for c in i.unsupported_filters])
+    narrower = ([] if live_on else [f"state: {live.STATE_NAMES[s].removeprefix('the ')} ({s})" for s in i.states]) \
+        + [f"quarter: Q{q}" for q in i.quarters] + [f"month: {MONTHS[m - 1].title()}" for m in i.months if 1 <= m <= 12] \
+        + [FILTERS[c][1] for c in i.unsupported_filters]
     if narrower:
-        return Decision("unsupported", message=f"This version reports nationwide yearly totals only, so it cannot apply this filter, breakdown or calculation ({'; '.join(narrower)}). {scope}")
+        lead = "This version reports yearly totals, nationwide or by state" if live_on else "This version reports nationwide yearly totals only"
+        return Decision("unsupported", message=f"{lead}, so it cannot apply this filter, breakdown or calculation ({'; '.join(narrower)}). {scope}")
     if i.measure == "outlays":
-        return Decision("unsupported", message="The extract records obligations (commitments to pay), not outlays (payments), so it cannot answer questions about outlays. " + scope)
+        source = "The data here are" if live_on else "The extract records"
+        return Decision("unsupported", message=f"{source} obligations (commitments to pay), not outlays (payments), so it cannot answer questions about outlays. " + scope)
     if i.year_basis == "calendar":
         return Decision("unsupported", message="Totals are kept by federal fiscal year (October to September), not calendar year. " + scope)
+    if live_on and i.year_basis in ("fiscal", "unclear"):
+        early = ", ".join(f"FY{y}" for y in i.fiscal_years if y < FIRST_LIVE_FY)
+        late = ", ".join(f"FY{y}" for y in i.fiscal_years if y > last_complete_fy())
+        if early:
+            return Decision("unsupported", message=f"USAspending searches start in FY{FIRST_LIVE_FY}, so {early} cannot be requested. {scope}")
+        if late:
+            return Decision("unsupported", message=f"{late} has not ended, so there is no full-year total yet. {scope}")
     missing = [y for y in i.fiscal_years if y not in coverage]
-    if missing and i.year_basis in ("fiscal", "unclear"):
+    if not live_on and missing and i.year_basis in ("fiscal", "unclear"):
         miss = ", ".join(f"FY{y}" for y in missing)
         return Decision("unsupported", message=f"The extract does not contain {miss}. {scope}")
     if i.topic == "none":
@@ -537,6 +593,8 @@ def decide(i: Interpretation, coverage: tuple[int, ...], other_name: str | None 
 # ---------------------------------------------------------------- requested scope (shared with live reports)
 
 DWSRF_PROGRAM = live.Program(assistance_listings=["66.468"], name=live.KNOWN_PROGRAMS["66.468"])
+PROGRAMS = {topic: live.Program(assistance_listings=[listing], name=live.KNOWN_PROGRAMS[listing])
+            for topic, listing in LIVE_TOPICS.items()}
 
 
 class ScopeNotPreserved(ValueError):
@@ -549,8 +607,9 @@ def requested_plan(i: Interpretation) -> live.RequestPlan:
     A plan is made only when it keeps the whole requested scope: anything it could not carry
     (another program, outlays, calendar years, quarters, months, other filters) refuses.
     """
-    if i.topic != "dwsrf":
-        raise ScopeNotPreserved("only the DWSRF (66.468) can be requested in this version")
+    program = PROGRAMS.get(i.topic)
+    if program is None:
+        raise ScopeNotPreserved("only the DWSRF (66.468) and the CWSRF (66.458) can be requested in this version")
     if i.measure != "obligations":
         raise ScopeNotPreserved("only obligations can be requested")
     if i.year_basis != "fiscal" or not i.fiscal_years:
@@ -571,8 +630,11 @@ def requested_plan(i: Interpretation) -> live.RequestPlan:
         geos = [live.Geography(basis=basis, states=states)]
     else:  # one figure per state; recipient location is the default basis (plan section 6)
         geos = [live.Geography(basis=basis, states=[s]) for s in states]
-    scopes = [live.Scope(program=DWSRF_PROGRAM, period=live.Period(fiscal_year=y), geography=g)
-              for g in geos for y in sorted(set(i.fiscal_years))]
+    try:
+        scopes = [live.Scope(program=program, period=live.Period(fiscal_year=y), geography=g)
+                  for g in geos for y in sorted(set(i.fiscal_years))]
+    except ValidationError:
+        raise ScopeNotPreserved("a fiscal year is outside what a request can carry") from None
     plan = live.RequestPlan(operation=i.operation, required_scopes=scopes)
     problem = live.plan_problem(plan)
     if problem:
@@ -767,9 +829,32 @@ class OpenAIClient:
 
 # ---------------------------------------------------------------- one run
 
+def fetch_live(plan: live.RequestPlan, fetcher: Fetcher, trace: list[dict]) -> tuple[list, str]:
+    """Fetch every required scope with the obligations tool, one request per scope (plan section 4).
+
+    Returns (evidence pairs, "") or ([], a code-written reason) as soon as one request fails: a
+    partial answer is never given. The trace records each scope's label and result, no amounts.
+    """
+    evidence = []
+    for n, s in enumerate(plan.required_scopes, start=1):
+        step = {"step": "tool_call", "technique": "government API tool (govtools)", "by": "code",
+                "tool": "get_obligations", "arguments": {"scope": live.scope_label(s)}}
+        try:
+            ev = get_obligations(s, fetcher, f"C{n}")
+        except (ToolError, live.NotRepresentable) as e:
+            trace.append({**step, "result": {"error": str(e)}})
+            return [], f"USAspending did not return a usable result for {live.scope_label(s)} ({e}), so no figures are shown."
+        trace.append({**step, "result": {"retrieved": True, "citation_id": ev.citation_id,
+                                         "retrieved_at_utc": ev.retrieved_at_utc, "response_sha256": ev.sha256}})
+        evidence.append((s, ev))
+    return evidence, ""
+
+
 def run_question(question: str, ds: data.Dataset, model: CappedModel | None = None,
-                 prior_question: str = "", prior_clarification: str = "") -> dict:
-    """Answer one question. `model` None means offline mode.
+                 prior_question: str = "", prior_clarification: str = "",
+                 fetcher: Fetcher | None = None, max_tool_calls: int = 6) -> dict:
+    """Answer one question. `model` None means offline mode. `fetcher` None means the live tools
+    are off, so only the verified extract can answer.
 
     When the question replies to a clarification, the model sees the whole exchange;
     the offline interpreter sees the original question plus the reply (not our own
@@ -810,21 +895,42 @@ def run_question(question: str, ds: data.Dataset, model: CappedModel | None = No
         trace.append({"step": "check_plan", "by": "code", "added_from_question": added, "conflicts": conflicts})
 
     # 2. decide
-    decision = decide(interp, ds.coverage_years, find_other_topic(combined), conflicts)
+    live_on = fetcher is not None
+    decision = decide(interp, ds.coverage_years, find_other_topic(combined), conflicts, live_on)
+    plan, route = None, None
     if decision.status == "answered":
-        # Belt and braces: only a plan that keeps the whole question, and that the extract covers
-        # (national, whole-year DWSRF obligations), may get an extract total.
+        # Only a plan that keeps the whole question is used. The verified extract answers exactly the
+        # scopes it covers (national, whole-year DWSRF obligations); the live tools answer the rest.
         try:
-            covered = extract_covers(requested_plan(interp), ds.coverage_years)
-        except ScopeNotPreserved:
-            covered = False
-        if not covered:
+            plan = requested_plan(interp)
+        except ScopeNotPreserved as e:
+            plan, reason = None, f"This version cannot answer a question of this scope: {e}."
+        if plan is not None and extract_covers(plan, ds.coverage_years):
+            route = "extract"
+        elif not live_on:
             decision = Decision("unsupported", message="The stored extract cannot answer a question of this scope.")
+        elif plan is None:
+            decision = Decision("unsupported", message=reason)
+        elif len(plan.required_scopes) > max_tool_calls:  # declined up front, never answered in part
+            decision = Decision("unsupported", message=(
+                f"Answering this would take {len(plan.required_scopes)} USAspending requests, more than the limit of "
+                f"{max_tool_calls} per question. Please ask about fewer states or years."))
+        else:
+            route = "live"
     trace.append({"step": "decide", "by": "code", "status": decision.status,
-                  "fiscal_years": decision.fiscal_years})
+                  "fiscal_years": decision.fiscal_years, "route": route})
+    calls = lambda: model.calls if model else 0  # noqa: E731
     if decision.status != "answered":
         return {"status": decision.status, "message": decision.message, "years": [], "combined_question": combined,
-                "answer": None, "trace": trace, "model_calls": model.calls if model else 0}
+                "answer": None, "trace": trace, "model_calls": calls()}
+
+    if route == "live":  # 3. retrieve with the government tools; code writes the report (app/live.py)
+        evidence, problem = fetch_live(plan, fetcher, trace)
+        if problem:
+            return {"status": "unsupported", "route": "live", "message": problem, "years": [], "combined_question": combined,
+                    "answer": None, "plan": plan, "evidence": [], "trace": trace, "model_calls": calls()}
+        return {"status": "answered", "route": "live", "message": "", "years": [], "combined_question": combined,
+                "answer": None, "plan": plan, "evidence": evidence, "trace": trace, "model_calls": calls()}
 
     years = decision.fiscal_years
 

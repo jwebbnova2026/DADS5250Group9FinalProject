@@ -108,9 +108,13 @@ Authorization: Bearer 6q9w...Uff8
 }
 ```
 
-## Live reports (IN PROGRESS: draft for Adam to review)
+## Live reports (built on branch `expand-capabilities`; field names still for Adam to confirm)
 
-This section describes the next version, from `docs/expansion_plan.md` sections 3–6. **Built so far (build step 1):** `report_kind`, saved live reports, `GET /api/reports/{id}` for both kinds, and the citation detail route. Examples 1 and 3 are checked against the code by `tests/test_live_reports.py`, so Adam can build the screens against them. **Not built yet:** `POST /api/ask` does not produce live reports until build step 3, which adds the USAspending tools. Until then every answer is an extract report, as described above. **Adam: please check the field names and the screen behaviour below before we implement it.**
+This section follows `docs/expansion_plan.md` sections 3–6. **Built:** `report_kind`, saved live reports, `GET /api/reports/{id}` for both kinds, the citation detail route (build step 1), and since build step 3 **`POST /api/ask` returns live reports**. Examples 1 and 3 are checked against the code by `tests/test_live_reports.py`, and `tests/test_live_api.py` checks that asking example 1's question through `POST /api/ask` returns the same `answer`, `request_plan`, `observations`, `comparison` and `chart`. **Adam: please check the field names and the screen behaviour below.**
+
+**Which questions get a live report.** The nationwide DWSRF totals for FY2022 and FY2023 still come from the verified extract (an extract report, unchanged). A question the extract does not cover goes to USAspending and returns a live report, if it asks for obligations of the DWSRF (66.468) or the CWSRF (66.458) for whole federal fiscal years from FY2008 to the last completed year, nationwide or for named states. A question that would need more than 6 requests, or anything else (quarters, months, breakdowns, outlays, other programs), is declined as today, with `report_kind: "extract"` and no figures. `GET /api/topic` now includes `live_sources`: `enabled`, `programs`, `first_fiscal_year`, `last_fiscal_year`, `max_requests_per_question`.
+
+**When a USAspending request fails** (timeout, error, refused response), the whole report comes back with `report_kind: "live"`, `status: "unsupported"`, `unsupported_reason` naming the scope that failed, `request_plan` filled in, and `observations`, `citations` empty, `chart` and `comparison` `null`. No figure is shown, even if the other requests succeeded. `trace` shows each request's result.
 
 ### What changes for the frontend
 
