@@ -149,6 +149,9 @@ def find_places(question: str) -> tuple[list[str], list[str]]:
             # and "west virginia" is not also read as "virginia".
             t = re.sub(rf"\b{re.escape(name)}\b", " placename ", t)
             found.append(code)
+    # A postal code that is not also a common word is a place wherever it stands ("CA DWSRF ...",
+    # "... FY2023, ca"), so it can never be read past (Astra step 3 re-review, finding 1).
+    found += [c.upper() for c in re.findall(r"\b([a-z]{2})\b", t) if c.upper() in POSTAL and c not in AMBIGUOUS_CODES]
     if not question.isupper():  # in an all-caps question, IN/OR/ME are ordinary words
         found += sorted(set(re.findall(r"\b([A-Z]{2})\b", question)) & (POSTAL - {"IN", "OR", "ME", "OK", "HI", "AS", "ID"}))
     for m in PLACE_LIST.finditer(t):
@@ -161,7 +164,18 @@ def find_places(question: str) -> tuple[list[str], list[str]]:
                 found.append(code.upper())
             elif is_list or PLACE_END.match(t, m.start(1) + len(code)):
                 ambiguous.append(code)
-    return list(dict.fromkeys(found)), list(dict.fromkeys(ambiguous))
+    found = list(dict.fromkeys(found))
+    low = question.lower()
+
+    def first_mention(code: str) -> int:
+        names = [n for n, c in STATE_CODES.items() if c == code] + [code.lower()]
+        hits = [m.start() for n in names for m in re.finditer(rf"\b{re.escape(n)}\b", low)]
+        return min(hits) if hits else len(low)
+
+    found.sort(key=first_mention)  # in the order the question names them (CA vs TX: CA first)
+    # "in me ... Maine": a two-letter word whose state is also named in full is resolved, not ambiguous.
+    ambiguous = [a for a in dict.fromkeys(ambiguous) if a.upper() not in found]
+    return found, ambiguous
 
 
 def find_states(question: str) -> list[str]:
@@ -192,7 +206,7 @@ QUARTER_WORDS = {"first": 1, "1st": 1, "second": 2, "2nd": 2, "third": 3, "3rd":
 def find_periods(question: str) -> tuple[list[int], list[int]]:
     """Fiscal quarters (Q1, "first quarter") and months named in the question."""
     t = question.lower()
-    quarters = {int(q) for q in re.findall(r"\bq([1-4])\b", t)}
+    quarters = {int(q) for q in re.findall(r"\bq\s?([1-4])\b", t)}
     quarters |= {QUARTER_WORDS[w] for w in re.findall(r"\b(first|1st|second|2nd|third|3rd|fourth|4th) quarter\b", t)}
     months = set()
     for n, name in enumerate(MONTHS, start=1):
@@ -274,7 +288,9 @@ def find_restrictions(question: str) -> list[str]:
     qualifier phrase is left that nothing here recognises (Astra step 2 re-review, finding 1)."""
     t = re.sub(r"state revolving funds?", " ", question.lower())
     found = [code for code, (pattern, _) in FILTERS.items() if pattern and re.search(pattern, t)]
-    if unresolved_qualifiers(question):
+    # One scope check for both modes (Astra step 3 re-review, finding 1): an unresolved qualifier phrase,
+    # or any word outside the recognised lists, means the question may be narrower than any plan.
+    if unresolved_qualifiers(question) or unknown_words(question):
         found.append("other")
     return found
 
@@ -315,7 +331,7 @@ combined together altogether sum added add
 get got gets receive received go went goes provide provided allocate allocated allocation
 mean meant reply yes no it is so as well also too
 over during since period periods amount amounts level levels figure figures
-s st nd rd th q u d c
+s st nd rd th u d c
 """.split()) | QUALIFIER_PREPS | PHRASE_STOPS
 
 
@@ -326,6 +342,7 @@ def unknown_words(question: str) -> bool:
         t = re.sub(rf"\b{re.escape(name)}\b", " placename ", t)
     for listing in CATALOG.values():
         t = t.replace(listing.lower(), " ")
+    t = re.sub(r"\bq\s?[1-4]\b", " ", t)  # quarters are read (and declined) by find_periods
     return any(w not in KNOWN_WORDS and w not in QUESTION_WORDS for w in re.findall(r"[a-z]+", t))
 
 
@@ -423,8 +440,7 @@ def offline_interpret(question: str) -> Interpretation:
                           measure=measure, fiscal_years=years, year_basis=basis, states=states,
                           geography_basis=find_basis(question), quarters=quarters, months=months,
                           operation=find_operation(t, states, years),
-                          unsupported_filters=find_restrictions(question) + (
-                              ["other"] if unknown_words(question) and "other" not in find_restrictions(question) else []),
+                          unsupported_filters=find_restrictions(question),
                           clarification_reason=reason)
 
 
@@ -544,9 +560,6 @@ def clarification_text(reason: str, cov: str, scope: str, candidates: list[str] 
                 "two fiscal years, should be compared?")
     if reason == "incomplete_combination":
         return "A combined total needs two or more states. Which states should be added together, and for which fiscal year?"
-    if reason == "paired_scope":
-        return ("This version asks for the same fiscal years for every place named. Should every fiscal year be shown "
-                "for every place? If not, please ask about one place, or one fiscal year, at a time.")
     if reason == "conflict":
         return f"Please restate the program, the measure (obligations) and the federal fiscal years you need. {scope}"
     return "Could you say exactly which fiscal years and measure you need?"
@@ -642,7 +655,10 @@ def decide(i: Interpretation, coverage: tuple[int, ...], other_name: str | None 
     if stated == "combined" and i.operation != "combined":
         return ask("incomplete_combination")
     if len(set(i.states)) > 1 and len(set(i.fiscal_years)) > 1 and question and places_interleaved(question):
-        return ask("paired_scope")
+        # Declined rather than clarified, so the next question starts fresh (Astra step 3 re-review, finding 2).
+        return Decision("unsupported", message=(
+            "This question pairs each place with its own fiscal year, but one question can ask only for the same "
+            "fiscal years for every place. Please ask about each place and year as a separate question."))
     if i.status == "needs_clarification":
         return ask(i.clarification_reason)
     if i.status == "unsupported":

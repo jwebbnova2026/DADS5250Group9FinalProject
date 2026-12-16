@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import login
-from tests.test_live_api import CWSRF_Q, FailsOn
+from tests.test_live_api import CWSRF_Q, FailsOn, OffByOneDollar
 from tests.test_live_reports import QUESTION as ADAM_Q
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -87,3 +87,21 @@ def test_extract_reports_still_open_their_transactions(make_client):
     fy = [k for k in out["clicks"] if k["attr"] == "data-fy"]
     assert sorted({k["value"] for k in fy}) == ["2022", "2023"]
     assert all("reconciles" in k["detail_html"] and "Verified" in k["detail_html"] for k in fy)
+
+
+def test_a_failed_cross_check_page_prints_no_remaining_figure(make_client):
+    """Re-review finding 3: the page said "no figures are shown" and then printed California's amount."""
+    c = make_client(live=True, transport=OffByOneDollar())
+    h = login(c)
+    rep = ask(c, h, ADAM_Q)
+    out = render(c, h, rep)
+    assert "Cannot answer" in out["answer_html"] and "313,116,922" not in out["answer_html"]
+    assert {k["value"] for k in out["clicks"]} == {"C1", "C2"}  # the evidence opens only on request
+    assert "mismatch" in next(k for k in out["clicks"] if k["value"] == "C2")["detail_html"]
+
+
+def test_extract_reports_count_their_tool_calls_from_the_trace(make_client):
+    c = make_client(live=True)
+    h = login(c)
+    out = render(c, h, ask(c, h, REF_Q))
+    assert "1 tool calls" in out["answer_html"]

@@ -270,11 +270,13 @@ def test_unrecognised_words_anywhere_never_get_a_total(make_client, q, live):
 
 
 def test_paired_places_and_years_are_not_expanded(make_client):
-    """Finding 4: "California in FY2022 and Texas in FY2023" asked for all four combinations."""
+    """Finding 4, and re-review finding 2: declined (not clarified), and the next question starts fresh."""
     c, h, t = recorder_client(make_client)
     rep = ask(c, h, "DWSRF obligations in California in FY2022 and Texas in FY2023", use_model=False)
-    assert rep["status"] == "needs_clarification" and t.calls == []
-    assert "every fiscal year" in rep["clarification_question"]
+    assert rep["status"] == "unsupported" and t.calls == [] and "separate question" in rep["unsupported_reason"]
+    nxt = ask(c, h, "DWSRF obligations in California in FY2023", use_model=False, follow_up_to=rep["report_id"])
+    assert nxt["status"] == "answered" and sent(t) == [(["CA"], "2023")]
+    assert nxt["observations"][0]["amount"] == "313116922.00"
 
 
 def test_every_place_for_every_year_is_expanded_only_when_asked(make_client):
@@ -295,3 +297,61 @@ def test_the_lovable_example_trace_is_what_a_model_run_records(make_client):
     ours = [dict(x, interpretation="...") if "interpretation" in x else x for x in rep["trace"]]
     assert ours == doc["trace"] and rep["model_calls"] == doc["model_calls"] == 1
     assert rep["mode"] == doc["mode"] == "model"
+
+
+# ---------------------------------------------------------------- Astra step 3 re-review
+
+@pytest.mark.parametrize("q", ["CA DWSRF OBLIGATIONS IN FY2023?", "DWSRF obligations FY2023, ca",
+                               "DWSRF obligations for FY2023 in ca"])
+def test_a_postal_code_anywhere_is_the_state_never_the_national_total(make_client, q):
+    """Re-review finding 1: the only acceptable California answer is the state amount."""
+    c, h, t = recorder_client(make_client, [timeout])
+    rep = ask(c, h, q)
+    assert rep["mode"] == "offline" and rep["status"] == "answered" and sent(t) == [(["CA"], "2023")]
+    assert [o["amount"] for o in rep["observations"]] == ["313116922.00"]
+
+
+def test_a_spaced_quarter_is_declined(make_client):
+    c, h, t = recorder_client(make_client, [timeout])
+    rep = ask(c, h, "DWSRF obligations FY2023 Q 1")
+    assert rep["status"] == "unsupported" and "Q1" in rep["unsupported_reason"] and t.calls == [] and rep["answer"] is None
+
+
+@pytest.mark.parametrize("q", ["Navajo Nation DWSRF obligations FY2023?", "What were the DWSRF obligations FY2023 first half?"])
+def test_a_model_plan_that_omits_a_qualifier_gets_no_total(make_client, q):
+    """Re-review finding 1: the whole-question check runs in model mode too."""
+    from tests.conftest import final, tool_call
+    c, h, t = recorder_client(make_client, [interp(fiscal_years=[2023]), tool_call(years=[2023]), final("DONE")])
+    rep = ask(c, h, q)
+    assert rep["mode"] == "model" and rep["status"] == "unsupported" and rep["answer"] is None
+    assert not tool_calls(rep) and t.calls == [] and no_figures(rep["unsupported_reason"])
+    check = next(x for x in rep["trace"] if x["step"] == "check_plan")
+    assert "restriction: other" in check["added_from_question"]
+
+
+def test_a_reply_naming_the_state_resolves_an_ambiguous_place(make_client):
+    c, h, t = recorder_client(make_client)
+    first = ask(c, h, "DWSRF obligations in me in FY2023?", use_model=False)
+    assert first["status"] == "needs_clarification" and t.calls == []
+    ask(c, h, "Maine", use_model=False, follow_up_to=first["report_id"])
+    assert sent(t) == [(["ME"], "2023")]  # asked once, for Maine; not recorded, so no figures offline
+
+
+class OffByOneDollar:
+    """Recorded responses, with the Texas total changed by $1 so its cross-check fails."""
+
+    def __init__(self):
+        self.inner = RecordedTransport(FIXTURES)
+
+    def post_json(self, url, body, timeout):
+        raw, at = self.inner.post_json(url, body, timeout)
+        return raw.replace(b"477261000.0", b"477261001.0"), at
+
+
+def test_a_failed_cross_check_shows_no_remaining_figure(make_client):
+    c = make_client(live=True, transport=OffByOneDollar())
+    h = login(c)
+    rep = ask(c, h, ADAM_Q, use_model=False)
+    assert rep["status"] == "unsupported" and rep["chart"] is None and rep["comparison"] is None
+    assert [o["check"]["status"] for o in rep["observations"]] == ["matched", "mismatch"]
+    assert no_figures(rep["unsupported_reason"])

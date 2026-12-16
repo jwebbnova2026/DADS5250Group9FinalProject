@@ -114,6 +114,8 @@ This section follows `docs/expansion_plan.md` sections 3–6. **Built:** `report
 
 **Which questions get a live report.** The nationwide DWSRF totals for FY2022 and FY2023 still come from the verified extract (an extract report, unchanged). A question the extract does not cover goes to USAspending and returns a live report, if it asks for obligations of the DWSRF (66.468) or the CWSRF (66.458) for whole federal fiscal years from FY2008 to the last completed year, nationwide or for named states. A question that would need more than 6 requests, or anything else (quarters, months, breakdowns, outlays, other programs), is declined as today, with `report_kind: "extract"` and no figures. `GET /api/topic` now includes `live_sources`: `enabled`, `programs`, `first_fiscal_year`, `last_fiscal_year`, `max_requests_per_question`.
 
+**Follow-ups.** `follow_up_to` joins the new question to the earlier one only when the earlier report asked for clarification (`status: "needs_clarification"`). Any other report's ID is accepted, but the new question is then read on its own.
+
 **When a USAspending request fails** (timeout, error, refused response), the whole report comes back with `report_kind: "live"`, `status: "unsupported"`, `unsupported_reason` naming the scope that failed, `request_plan` filled in, and `observations`, `citations` empty, `chart` and `comparison` `null`. No figure is shown, even if the other requests succeeded. `trace` shows each request's result.
 
 ### What changes for the frontend
@@ -130,7 +132,7 @@ This section follows `docs/expansion_plan.md` sections 3–6. **Built:** `report
 | `matched` | "cross-checked" with `check.note`, for example: matches the dated extract |
 | `not_checked` | "live, not cross-checked" |
 | `incomplete` | "cross-check incomplete" with `check.note` |
-| `mismatch` | The figure is withheld: its `amount` is `null`. **The whole report comes back as `status: "unsupported"`**, with `unsupported_reason` saying which check failed, `answer`, `chart` and `comparison` set to `null`, and no figure in any text. Show the reason. The observations and their citations stay available, so a "show the failed check" link can open the citation detail. |
+| `mismatch` | The figure is withheld: its `amount` is `null`. **The whole report comes back as `status: "unsupported"`**, with `unsupported_reason` saying which check failed, `answer`, `chart` and `comparison` set to `null`, and no figure in any text. Show the reason and the citation links only. **Do not list the observations or their amounts**: the other figure in a withheld comparison is still in `observations` for inspection, and showing it would contradict "no figures are shown". A "show the failed check" link opens the citation detail, where the saved evidence is shown on request. |
 
 | Screen | Call | Live-report behaviour |
 |---|---|---|

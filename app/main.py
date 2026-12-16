@@ -216,8 +216,9 @@ def create_app(settings: Settings | None = None, dataset: data.Dataset | None = 
             prior = store.get_report(body.follow_up_to, user["username"])
             if not prior:
                 raise HTTPException(404, "No such report for this account.")
-            prior_q = prior.get("combined_question") or prior["question"]
-            prior_c = prior.get("clarification_question") or ""
+            if prior.get("status") == "needs_clarification":  # only a reply to a clarification is read with it
+                prior_q = prior.get("combined_question") or prior["question"]
+                prior_c = prior.get("clarification_question") or ""
 
         if not body.use_model:
             mode, note = "offline", "Offline interpreter requested."

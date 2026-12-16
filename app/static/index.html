@@ -77,7 +77,9 @@ function show(r) {
   if (r.unsupported_reason) h += `<p><b>Cannot answer:</b> ${esc(r.unsupported_reason)}</p>`;
   h += `<p class="note">${esc(r.mode_note)}</p>`;
   const live = r.report_kind === "live", cites = r.citations || [], bars = (r.chart && r.chart.bars) || [];
-  if (live && (r.observations || []).length) {  // live: one line per figure, with its cross-check
+  // Live and answered: one line per figure, with its cross-check. An unsupported report shows only its reason and
+  // the citation links: a withheld comparison must not print the figure that remains (raw evidence stays in the detail).
+  if (live && r.status === "answered" && (r.observations || []).length) {
     h += "<ul>" + r.observations.map(o => `<li>${esc(o.scope_label)}: <b>${esc(o.amount_display ?? "withheld")}</b>
       [${esc(o.citation_id)}] · <span class="${o.check.status === "mismatch" ? "bad" : "ok"}">${esc(o.check.status.replace("_", " "))}</span>
       <span style="font-size:12px;color:#52607a">${esc(o.check.note)}</span></li>`).join("") + "</ul>";
@@ -86,7 +88,7 @@ function show(r) {
       ? `<li>[${esc(c.citation_id)}] ${esc(c.text)} <a href="#" data-cite="${esc(c.citation_id)}">open saved request</a></li>`
       : `<li>${esc(c.text)} <a href="#" data-fy="${esc(c.fiscal_year)}">open transactions</a></li>`).join("") + "</ol>";
   if (bars.length) h += chart(r.chart, live);
-  h += `<details><summary>How this answer was produced (${r.model_calls} model calls, ${r.tool_calls ?? 0} tool calls)</summary><pre>${esc(JSON.stringify(r.trace, null, 2))}</pre></details></div>`;
+  h += `<details><summary>How this answer was produced (${r.model_calls} model calls, ${r.tool_calls ?? (r.trace || []).filter(t => t.step === "tool_call").length} tool calls)</summary><pre>${esc(JSON.stringify(r.trace, null, 2))}</pre></details></div>`;
   $("out").innerHTML = h;
   document.querySelectorAll("[data-fy]").forEach(el => el.onclick = (ev) => { ev.preventDefault(); openYear(+el.dataset.fy); });
   document.querySelectorAll("[data-cite]").forEach(el => el.onclick = (ev) => { ev.preventDefault(); openCitation(el.dataset.cite); });
