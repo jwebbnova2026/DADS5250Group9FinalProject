@@ -3,10 +3,12 @@
 Pipeline for one question (a "run"):
   1. interpret  - model mode: one structured-output call (INTERPRET_PROMPT + JSON schema).
                   offline mode: a keyword interpreter that fills the same fields.
-  2. decide     - model mode first adds any year or restriction named in the question that the
-                  model's plan left out. Then plain Python rules turn the interpretation
-                  into answer / clarify / unsupported.
-                  Python, not the model, has the final say on coverage.
+  2. decide     - model mode first checks the plan against the question: anything the question
+                  names that the plan left out is added, and anything the plan contradicts
+                  or invents is replaced by the question's own reading (check_plan). Then
+                  plain Python rules turn the interpretation into answer / clarify /
+                  unsupported, and write the clarifying question or refusal from templates.
+                  Python, not the model, has the final say on coverage and on every word.
   3. retrieve   - model mode: the model calls tools to retrieve the evidence (no figures).
                   offline mode: Python calls the same tool function directly.
                   The model must retrieve every requested year itself; if it does not, code
@@ -28,7 +30,7 @@ from typing import Literal, Protocol
 
 from pydantic import BaseModel, ValidationError
 
-from . import data
+from . import data, live
 from .prompts import INTERPRET_PROMPT, RETRIEVE_PROMPT
 
 TOPIC_NAME = "Drinking Water State Revolving Fund (DWSRF)"
@@ -42,17 +44,30 @@ EXTRA_OTHER = {"clean water state revolving fund": "Clean Water State Revolving 
 
 
 # ---------------------------------------------------------------- interpretation
+#
+# The model fills a structured plan; it writes no text the user reads (expansion plan 5.1).
+# Clarifying questions and refusals are written here from templates. Program names come from
+# PROGRAM_CATALOG, never from the model.
+
+CLARIFICATION_REASONS = ("none", "ambiguous_program", "missing_program", "unclear_measure",
+                         "unclear_year_basis", "missing_year")
+
 
 class Interpretation(BaseModel):
     status: Literal["answerable", "needs_clarification", "unsupported"]
     topic: Literal["dwsrf", "other", "none"]
-    other_topic_name: str
+    other_topic_name: str  # kept in the trace only; never shown to the user
+    candidate_listings: list[str]  # Assistance Listings an ambiguous program name could mean
     measure: Literal["obligations", "outlays", "unclear"]
     fiscal_years: list[int]
     year_basis: Literal["fiscal", "calendar", "unclear", "none"]
-    unsupported_filters: list[str]  # e.g. "state: California", "calculation: average"; nationwide totals only
-    clarification_question: str
-    reason: str
+    states: list[str]  # postal codes of every state or territory named
+    quarters: list[int]  # fiscal quarters named (1-4)
+    months: list[int]  # calendar months named (1-12)
+    operation: Literal["values", "compare_places", "compare_years", "combined"]
+    unsupported_filters: list[str]  # other filters, breakdowns and calculations, e.g. "calculation: average"
+    clarification_reason: Literal["none", "ambiguous_program", "missing_program", "unclear_measure",
+                                  "unclear_year_basis", "missing_year"]
 
 
 def _strict_schema() -> dict:
@@ -71,6 +86,15 @@ def _candidate_topics() -> list[dict]:
     return json.loads(CANDIDATES.read_text(encoding="utf-8"))["topics"]
 
 
+def program_catalog() -> dict[str, str]:
+    """Assistance Listing -> program name, for clarifying questions. The model only picks listings."""
+    catalog = {"66.468": "Drinking Water State Revolving Fund", "66.458": "Clean Water State Revolving Fund"}
+    for topic in _candidate_topics():
+        for listing in topic["assistance_listings"]:
+            catalog.setdefault(listing, topic["name"])
+    return catalog
+
+
 def find_other_topic(text: str) -> str | None:
     t = text.lower()
     for k, name in EXTRA_OTHER.items():
@@ -83,6 +107,9 @@ def find_other_topic(text: str) -> str | None:
     return None
 
 
+AMBIGUOUS_SRF = r"\b(revolving (loan )?funds?|srf)\b"
+
+
 def offline_interpret(question: str) -> Interpretation:
     """Keyword interpreter: free, deterministic, and deliberately literal.
 
@@ -90,10 +117,13 @@ def offline_interpret(question: str) -> Interpretation:
     """
     t = question.lower()
     other = find_other_topic(t)
+    candidates: list[str] = []
     if any(term in t for term in DWSRF_TERMS) and not other:
         topic = "dwsrf"
     elif other:
         topic = "other"
+    elif re.search(AMBIGUOUS_SRF, t):  # "water revolving fund": drinking water or clean water?
+        topic, candidates = "none", ["66.468", "66.458"]
     else:
         topic = "none"
 
@@ -114,13 +144,17 @@ def offline_interpret(question: str) -> Interpretation:
         basis = "unclear"
     else:
         basis = "none"
-    status, reason = "answerable", ""
-    if topic == "none" and not re.search(r"spend|spent|obligat|fund|grant|money|budget|outlay|cost|award|dollar", t):
-        status, reason = "unsupported", "That question is not about federal spending."
-    return Interpretation(status=status, topic=topic, other_topic_name=other or "",
-                          measure=measure, fiscal_years=years, year_basis=basis,
+    states = find_states(question)
+    quarters, months = find_periods(question)
+    status = "answerable"
+    if topic == "none" and not candidates and not re.search(
+            r"spend|spent|obligat|fund|grant|money|budget|outlay|cost|award|dollar", t):
+        status = "unsupported"
+    return Interpretation(status=status, topic=topic, other_topic_name=other or "", candidate_listings=candidates,
+                          measure=measure, fiscal_years=years, year_basis=basis, states=states,
+                          quarters=quarters, months=months, operation=find_operation(t, states, years),
                           unsupported_filters=find_restrictions(question),
-                          clarification_question="", reason=reason)
+                          clarification_reason="ambiguous_program" if candidates else "none")
 
 
 def extract_years(t: str) -> list[int]:
@@ -135,18 +169,63 @@ def extract_years(t: str) -> list[int]:
     return sorted(years)
 
 
-STATES = ["alabama", "alaska", "arizona", "arkansas", "california", "colorado", "connecticut", "delaware",
-          "florida", "georgia", "hawaii", "idaho", "illinois", "indiana", "iowa", "kansas", "kentucky",
-          "louisiana", "maine", "maryland", "massachusetts", "michigan", "minnesota", "mississippi", "missouri",
-          "montana", "nebraska", "nevada", "new hampshire", "new jersey", "new mexico", "new york",
-          "north carolina", "north dakota", "ohio", "oklahoma", "oregon", "pennsylvania", "rhode island",
-          "south carolina", "south dakota", "tennessee", "texas", "utah", "vermont", "virginia", "washington",
-          "west virginia", "wisconsin", "wyoming", "district of columbia", "puerto rico", "guam"]
-BREAKDOWNS = r"\b(by state|per state|each state|which states?|by recipient|recipients?|county|counties|city|cities|tribes?|tribal|congressional district|zip code|by month|per month|monthly|quarterly)\b"
-POSTAL = {"AL", "AK", "AZ", "AR", "CA", "CO", "CT", "DE", "FL", "GA", "HI", "ID", "IL", "IN", "IA", "KS", "KY",
-          "LA", "ME", "MD", "MA", "MI", "MN", "MS", "MO", "MT", "NE", "NV", "NH", "NJ", "NM", "NY", "NC", "ND",
-          "OH", "OK", "OR", "PA", "RI", "SC", "SD", "TN", "TX", "UT", "VT", "VA", "WA", "WV", "WI", "WY", "DC",
-          "PR", "GU"}
+# State and territory names -> postal codes, from the display names in live.STATE_NAMES.
+STATE_CODES = {name.lower().removeprefix("the "): code for code, name in live.STATE_NAMES.items()}
+STATE_CODES.update({"virgin islands": "VI", "washington dc": "DC", "washington, d.c.": "DC"})
+POSTAL = set(live.STATE_NAMES)
+# Lowercase postal codes are read only after "in/for/to/from/of" (as in "obligations in ca"), and
+# never when the code is also a common English word.
+AMBIGUOUS_LOWER = {"in", "or", "me", "oh", "ok", "hi", "as", "id", "la", "de", "co", "al", "pa", "ma", "mo", "ne",
+                   "va", "wa", "mt", "ga", "sc", "nd", "md", "ms", "vi", "gu", "pr"}
+
+
+def find_states(question: str) -> list[str]:
+    """Postal codes of every state or territory named: full names, CA, and lowercase "in ca"."""
+    t = re.sub(r"state revolving funds?", " ", question.lower())  # the program name contains "state"
+    found = []
+    for name, code in sorted(STATE_CODES.items(), key=lambda kv: -len(kv[0])):
+        if re.search(rf"\b{re.escape(name)}\b", t):
+            t = re.sub(rf"\b{re.escape(name)}\b", " ", t)  # "west virginia" is not also "virginia"
+            found.append(code)
+    if not question.isupper():  # in an all-caps question, IN/OR/ME are ordinary words
+        found += sorted(set(re.findall(r"\b([A-Z]{2})\b", question)) & POSTAL)
+    for code in re.findall(r"\b(?:in|for|to|from|of)\s+([a-z]{2})\b", question):
+        if code not in AMBIGUOUS_LOWER and code.upper() in POSTAL:
+            found.append(code.upper())
+    return list(dict.fromkeys(found))
+
+
+MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october",
+          "november", "december"]
+QUARTER_WORDS = {"first": 1, "1st": 1, "second": 2, "2nd": 2, "third": 3, "3rd": 3, "fourth": 4, "4th": 4}
+
+
+def find_periods(question: str) -> tuple[list[int], list[int]]:
+    """Fiscal quarters (Q1, "first quarter") and months named in the question."""
+    t = question.lower()
+    quarters = {int(q) for q in re.findall(r"\bq([1-4])\b", t)}
+    quarters |= {QUARTER_WORDS[w] for w in re.findall(r"\b(first|1st|second|2nd|third|3rd|fourth|4th) quarter\b", t)}
+    months = set()
+    for n, name in enumerate(MONTHS, start=1):
+        if name == "may":  # "may" is usually the verb
+            if re.search(r"\b(in|of|during) may\b|\bmay (of )?(fy ?)?'?\d{2,4}\b", t):
+                months.add(n)
+        elif re.search(rf"\b{name}\b|\b{name[:3]}\.? (?:fy ?)?'?\d{{2,4}}\b", t):
+            months.add(n)
+    return sorted(quarters), sorted(months)
+
+
+def find_operation(t: str, states: list[str], years: list[int]) -> str:
+    if len(states) >= 2 and re.search(r"\bcombined|together|in total|altogether\b", t):
+        return "combined"
+    if len(states) == 2 and re.search(r"\bcompare|versus|\bvs\.?|than|difference\b", t):
+        return "compare_places"
+    if len(years) == 2 and not states and re.search(r"\bcompare|change|versus|\bvs\.?|than|difference\b", t):
+        return "compare_years"
+    return "values"
+
+
+BREAKDOWNS = r"\b(by state|per state|each state|which states?|by recipient|recipients?|county|counties|city|cities|tribes?|tribal|congressional district|zip code|by month|per month|monthly|quarterly|by quarter)\b"
 # Calculations this version does not do. It reports one thing: nationwide yearly totals
 # (and the change between them). Anything else is declined rather than answered with a total.
 CALCULATIONS = [
@@ -159,57 +238,121 @@ CALCULATIONS = [
 
 
 def find_restrictions(question: str) -> list[str]:
-    """Filters, breakdowns and calculations named in the question (original casing).
-
-    Used by the offline interpreter, and checked against the model's plan so a model
-    that leaves out "in CA" or "average" cannot turn the question into a plain total.
-    """
-    t = re.sub(r"state revolving funds?", " ", question.lower())  # the program name contains "state"
-    found = [f"state: {s.title()}" for s in STATES if re.search(rf"\b{s}\b", t)]
-    if not question.isupper():  # in an all-caps question, IN/OR/ME are ordinary words
-        found += [f"state: {c}" for c in sorted(set(re.findall(r"\b([A-Z]{2})\b", question)) & POSTAL)]
-    found += [f"breakdown: {m}" for m in sorted(set(re.findall(BREAKDOWNS, t)))]
+    """Breakdowns and calculations named in the question. States and periods are separate fields."""
+    t = re.sub(r"state revolving funds?", " ", question.lower())
+    found = [f"breakdown: {m}" for m in sorted(set(re.findall(BREAKDOWNS, t)))]
     found += [label for pattern, label in CALCULATIONS if re.search(pattern, t)]
     return found
 
 
-def check_plan(interp: Interpretation, question: str) -> tuple[Interpretation, list[str]]:
-    """Add explicit years and restrictions from the question that the model's plan left out."""
-    added = []
-    missing_r = [r for r in find_restrictions(question) if r not in interp.unsupported_filters]
-    missing_y = [y for y in extract_years(question.lower()) if y not in interp.fiscal_years]
-    update = {}
-    if missing_r:
-        update["unsupported_filters"] = interp.unsupported_filters + missing_r
-        added += missing_r
-    if missing_y:
-        update["fiscal_years"] = sorted(set(interp.fiscal_years) | set(missing_y))
-        if interp.year_basis == "none":
-            update["year_basis"] = "fiscal" if re.search(r"\bfy|fiscal", question.lower()) else "unclear"
-        added += [f"year: {y}" for y in missing_y]
-    return (interp.model_copy(update=update) if update else interp), added
+def question_facts(question: str) -> dict:
+    """What the question states explicitly. The model's plan may add detail, never contradict these."""
+    t = question.lower()
+    quarters, months = find_periods(question)
+    return {
+        "outlays": bool(re.search(r"outlay|paid out|disburse|expenditure", t)),
+        "other_program": find_other_topic(t),
+        "calendar": "calendar" in t,
+        "years": extract_years(t),
+        "states": find_states(question),
+        "quarters": quarters,
+        "months": months,
+        "restrictions": find_restrictions(question),
+    }
+
+
+def check_plan(interp: Interpretation, question: str) -> tuple[Interpretation, list[str], list[str]]:
+    """Compare the model's plan with what the question states.
+
+    Omissions (a year, state, period or restriction the plan left out) are added. Conflicts (the
+    plan contradicts the question, or names something the question does not) are replaced by the
+    question's own reading and reported, so a wrong plan cannot reach the tools.
+    """
+    f = question_facts(question)
+    interp = interp.model_copy(update={"states": list(dict.fromkeys(s.strip().upper() for s in interp.states))})
+    update, added, conflicts = {}, [], []
+
+    def add(field: str, missing: list, label: str):
+        if missing:
+            update[field] = sorted(set(getattr(interp, field)) | set(missing)) if field != "unsupported_filters" \
+                else interp.unsupported_filters + missing
+            added.extend(f"{label}: {m}" for m in missing)
+
+    add("fiscal_years", [y for y in f["years"] if y not in interp.fiscal_years], "year")
+    add("states", [s for s in f["states"] if s not in interp.states], "state")
+    add("quarters", [q for q in f["quarters"] if q not in interp.quarters], "quarter")
+    add("months", [m for m in f["months"] if m not in interp.months], "month")
+    add("unsupported_filters", [r for r in f["restrictions"] if r not in interp.unsupported_filters], "restriction")
+    if "fiscal_years" in update and interp.year_basis == "none":
+        update["year_basis"] = "fiscal" if re.search(r"\bfy|fiscal", question.lower()) else "unclear"
+
+    if f["outlays"] and interp.measure != "outlays":
+        conflicts.append(f"measure: the question asks about outlays, the plan says {interp.measure}")
+        update["measure"] = "outlays"
+    if f["other_program"] and interp.topic != "other":
+        conflicts.append(f"program: the question names {f['other_program']}, the plan says {interp.topic}")
+        update["topic"] = "other"
+    if f["calendar"] and interp.year_basis != "calendar":
+        conflicts.append(f"year basis: the question says calendar year, the plan says {interp.year_basis}")
+        update["year_basis"] = "calendar"
+    invented = {
+        "states": [s for s in interp.states if s not in f["states"]],
+        "fiscal_years": [y for y in interp.fiscal_years if y not in f["years"]],
+        "quarters": [q for q in interp.quarters if q not in f["quarters"]],
+        "months": [m for m in interp.months if m not in f["months"]],
+    }
+    for field, extra in invented.items():
+        if extra:
+            conflicts.append(f"{field}: the plan names {extra}, which the question does not")
+            update[field] = [x for x in update.get(field, getattr(interp, field)) if x not in extra]
+    return (interp.model_copy(update=update) if update else interp), added, conflicts
 
 
 @dataclass
 class Decision:
     status: Literal["answered", "needs_clarification", "unsupported"]
     fiscal_years: list[int] = field(default_factory=list)
-    message: str = ""  # clarification question or unsupported reason
+    message: str = ""  # clarification question or unsupported reason, always written by code
 
 
-def decide(i: Interpretation, coverage: tuple[int, ...], model_text_ok=lambda s: True) -> Decision:
-    """Python's rules. The model's own status and wording are used only where these rules allow."""
+def _join(items: list[str]) -> str:
+    return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " or " + items[-1]
+
+
+def clarification_text(reason: str, cov: str, scope: str, candidates: list[str] = ()) -> str:
+    """The clarifying question for a reason. Program names come from the catalog, not the model."""
+    if reason == "ambiguous_program":
+        catalog = program_catalog()
+        known = [c for c in dict.fromkeys(candidates) if c in catalog]
+        if len(known) >= 2:
+            return f"Did you mean {_join([f'the {catalog[c]} ({c})' for c in known])}? {scope}"
+        reason = "missing_program"
+    if reason == "missing_program":
+        return f"{scope} Which program and fiscal year do you mean?"
+    if reason == "unclear_measure":
+        return "Do you mean obligations (commitments, the only measure in this dataset) or outlays (payments, not available)?"
+    if reason in ("unclear_year_basis", "missing_year"):
+        return f"Which federal fiscal year do you mean? Fiscal years run October to September; this extract has {cov}."
+    if reason == "conflict":
+        return f"Please restate the program, the measure (obligations) and the federal fiscal years you need. {scope}"
+    return "Could you say exactly which fiscal years and measure you need?"
+
+
+def decide(i: Interpretation, coverage: tuple[int, ...], other_name: str | None = None,
+           conflicts: list[str] = ()) -> Decision:
+    """Python's rules. Every message is written here; the model's plan only selects among them."""
     labels = [f"FY{y}" for y in coverage]
     cov = labels[0] if len(labels) == 1 else ", ".join(labels[:-1]) + " and " + labels[-1]
     scope = f"This assistant covers {TOPIC_NAME} obligations for {cov} only."
-    own = lambda text, default: text if text and model_text_ok(text) else default  # noqa: E731
+    ask = lambda reason: Decision("needs_clarification", message=clarification_text(reason, cov, scope, i.candidate_listings))  # noqa: E731
 
     if i.topic == "other":
-        name = i.other_topic_name or "that program"
-        return Decision("unsupported", message=f"{name} is not in the loaded data. {scope}")
-    if i.unsupported_filters:
-        what = "; ".join(i.unsupported_filters)
-        return Decision("unsupported", message=f"This version reports nationwide yearly totals only, so it cannot apply this filter, breakdown or calculation ({what}). {scope}")
+        return Decision("unsupported", message=f"{other_name or 'The program you asked about'} is not in the loaded data. {scope}")
+    narrower = ([f"state: {live.STATE_NAMES.get(s.upper(), s).removeprefix('the ')} ({s.upper()})" for s in i.states]
+                + [f"quarter: Q{q}" for q in i.quarters] + [f"month: {MONTHS[m - 1].title()}" for m in i.months if 1 <= m <= 12]
+                + list(i.unsupported_filters))
+    if narrower:
+        return Decision("unsupported", message=f"This version reports nationwide yearly totals only, so it cannot apply this filter, breakdown or calculation ({'; '.join(narrower)}). {scope}")
     if i.measure == "outlays":
         return Decision("unsupported", message="The extract records obligations (commitments to pay), not outlays (payments), so it cannot answer questions about outlays. " + scope)
     if i.year_basis == "calendar":
@@ -218,20 +361,49 @@ def decide(i: Interpretation, coverage: tuple[int, ...], model_text_ok=lambda s:
     if missing and i.year_basis in ("fiscal", "unclear"):
         miss = ", ".join(f"FY{y}" for y in missing)
         return Decision("unsupported", message=f"The extract does not contain {miss}. {scope}")
-    if i.topic == "none" and i.status == "unsupported":
-        return Decision("unsupported", message=own(i.reason, "That question is not about federal spending in the loaded data.") + " " + scope)
+    if i.topic == "none" and i.status == "unsupported" and not i.candidate_listings:
+        return Decision("unsupported", message="That question is not about federal spending in the loaded data. " + scope)
 
     if i.topic == "none":
-        return Decision("needs_clarification", message=own(i.clarification_question, f"{scope} Which program and fiscal year do you mean?"))
+        return ask("ambiguous_program" if i.candidate_listings else "missing_program")
     if i.measure == "unclear":
-        return Decision("needs_clarification", message=own(i.clarification_question, "Do you mean obligations (commitments, the only measure in this dataset) or outlays (payments, not available)?"))
+        return ask("unclear_measure")
     if i.year_basis in ("unclear", "none") or not i.fiscal_years:
-        return Decision("needs_clarification", message=own(i.clarification_question, f"Which federal fiscal year do you mean? Fiscal years run October to September; this extract has {cov}."))
+        return ask("unclear_year_basis" if i.fiscal_years else "missing_year")
+    if conflicts:
+        return ask("conflict")
     if i.status == "needs_clarification":
-        return Decision("needs_clarification", message=own(i.clarification_question, "Could you say exactly which fiscal years and measure you need?"))
+        return ask(i.clarification_reason)
     if i.status == "unsupported":
-        return Decision("unsupported", message=own(i.reason, "The loaded data cannot answer that question.") + " " + scope)
+        return Decision("unsupported", message="The loaded data cannot answer that question. " + scope)
     return Decision("answered", fiscal_years=sorted(set(i.fiscal_years)))
+
+
+# ---------------------------------------------------------------- requested scope (shared with live reports)
+
+DWSRF_PROGRAM = live.Program(assistance_listings=["66.468"], name=live.KNOWN_PROGRAMS["66.468"])
+
+
+def requested_plan(i: Interpretation) -> live.RequestPlan:
+    """The interpretation as a request plan: one scope per figure, in the schema live reports use."""
+    states = [s.upper() for s in i.states]
+    if not states:
+        geos = [live.Geography(basis="national")]
+    elif i.operation == "combined":  # one total over all the states
+        geos = [live.Geography(basis="recipient_location", states=states)]
+    else:  # one figure per state (recipient location is the default basis, plan section 6)
+        geos = [live.Geography(basis="recipient_location", states=[s]) for s in states]
+    scopes = [live.Scope(program=DWSRF_PROGRAM, period=live.Period(fiscal_year=y), geography=g)
+              for g in geos for y in sorted(set(i.fiscal_years))]
+    return live.RequestPlan(operation=i.operation, required_scopes=scopes)
+
+
+def extract_covers(plan: live.RequestPlan, coverage: tuple[int, ...]) -> bool:
+    """The stored extract may answer only national, whole-fiscal-year DWSRF obligations it contains."""
+    return plan.operation in ("values", "compare_years") and all(
+        s.program == DWSRF_PROGRAM and s.measure == "obligations" and s.geography.basis == "national"
+        and s.period.quarter is None and s.period.month is None and s.period.fiscal_year in coverage
+        and not s.agency and not s.other_filters for s in plan.required_scopes)
 
 
 # ---------------------------------------------------------------- tools (evidence by placeholder)
@@ -414,7 +586,7 @@ def run_question(question: str, ds: data.Dataset, model: CappedModel | None = No
         combined = f"{prior_question} {question}"
     else:
         full_q = combined = question
-    clar_ok = lambda s: not figure_problems(s, [], years_in_text=True)  # noqa: E731
+    conflicts: list[str] = []
 
     # 1. interpret
     interp = None
@@ -435,11 +607,14 @@ def run_question(question: str, ds: data.Dataset, model: CappedModel | None = No
         trace.append({"step": "interpret", "technique": "keyword rules (offline baseline)",
                       "by": "code", "interpretation": interp.model_dump()})
     else:
-        interp, added = check_plan(interp, combined)
-        trace.append({"step": "check_plan", "by": "code", "added_from_question": added})
+        interp, added, conflicts = check_plan(interp, combined)
+        trace.append({"step": "check_plan", "by": "code", "added_from_question": added, "conflicts": conflicts})
 
     # 2. decide
-    decision = decide(interp, ds.coverage_years, model_text_ok=clar_ok if model else (lambda s: True))
+    decision = decide(interp, ds.coverage_years, find_other_topic(combined), conflicts)
+    if decision.status == "answered" and not extract_covers(requested_plan(interp), ds.coverage_years):
+        # Belt and braces: only national, whole-year DWSRF questions may get an extract total.
+        decision = Decision("unsupported", message="The stored extract cannot answer a question of this scope.")
     trace.append({"step": "decide", "by": "code", "status": decision.status,
                   "fiscal_years": decision.fiscal_years})
     if decision.status != "answered":

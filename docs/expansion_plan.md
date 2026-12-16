@@ -1,6 +1,6 @@
 # Expansion plan: live tools and guardrails (branch `expand-capabilities`)
 
-**Status: DRAFT 3, approved by Astra's third review.** Build step 1 (the report contract) is implemented: `app/live.py`, the `evidence` table, the citation route and `tests/test_live_reports.py`. Later steps are not built. Draft 2 answered Astra's first review (`docs/Archive/expansion-plan-review.md` in the main project folder). Draft 3 answers the second (`docs/Archive/expansion-plan-review-2.md`). The last section maps each finding to the section that answers it. Items marked **[DECIDE]** need the team.
+**Status: DRAFT 3, approved by Astra's third review.** Build step 1 (the report contract: `app/live.py`, the `evidence` table, the citation route) is committed (`351b445`) and approved in Astra's re-review. Build step 2 (shared scope, contradiction checks, code-written clarifications, in `app/assistant.py` and `app/prompts.py`) is implemented. Later steps are not built. Draft 2 answered Astra's first review (`docs/Archive/expansion-plan-review.md` in the main project folder). Draft 3 answers the second (`docs/Archive/expansion-plan-review-2.md`). The last section maps each finding to the section that answers it. Items marked **[DECIDE]** need the team.
 
 ## 1. Goal and invariants
 
@@ -223,3 +223,12 @@ Verdict: proceed with build step 1.
 | 1. What Adam renders when one value is withheld | §6 (`mismatch` makes the report `unsupported`: no chart, no comparison, no figure; check kept), API doc check table |
 | 2. Represent the requested operation explicitly; one period per observation | §4 (`request_plan` with `operation` and `required_scopes`), API doc example 1 |
 | 3. Zero and negative starting amounts | §5 (percentage only above zero; real zero versus missing) |
+
+## 17. Review response (Astra, step 1 re-review)
+
+Verdict: proceed to step 2. Both follow-ups are done in step 2.
+
+| Follow-up | Done in |
+|---|---|
+| 1. Validate state codes before matching (lowercase, unknown, duplicate, `VI`) | `live.Geography` upper-cases codes and refuses unknown or repeated ones. A combined total needs two distinct codes. `VI`, `AS` and `MP` were added to the names. |
+| 2. Reject malformed amounts (Astra placed this in step 3; it was small, so it is done now) | `live.evidence_problem` refuses non-numeric, boolean and NaN amounts and malformed results. Zero and signed amounts stay valid. |

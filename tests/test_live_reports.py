@@ -332,3 +332,38 @@ def test_metadata_that_does_not_match_the_scope_is_never_matched():
     for bad in ({"quarter": 0}, {"quarter": 5}, {"month": 13}, {"month": 0}):
         with pytest.raises(ValidationError):
             Period(fiscal_year=2023, **bad)
+
+
+# ---------------------------------------------------------------- Astra step 1 re-review follow-ups
+
+def test_state_codes_are_normalised_known_and_distinct():
+    import pytest
+    from pydantic import ValidationError
+    assert Geography(basis="recipient_location", states=["ca", " tx"]).states == ["CA", "TX"]
+    assert Geography(basis="recipient_location", states=["VI"]).states == ["VI"]
+    for bad in (["ZZ"], ["CA", "ca"], []):
+        with pytest.raises(ValidationError):
+            Geography(basis="recipient_location", states=bad)
+    with pytest.raises(ValidationError):
+        Geography(basis="national", states=["CA"])
+    # Lowercase "ca" is California: a synthetic zero no longer "matches" zero rows.
+    lower = Scope(program=DWSRF, period=Period(fiscal_year=2023), geography=Geography(basis="recipient_location", states=["ca"]))
+    report, _ = build_live_report("ca", RequestPlan(operation="values", required_scopes=[lower]),
+                                  [(lower, synthetic(lower, "C1", "0"))], data.default_dataset())
+    assert report["observations"][0]["check"]["status"] == "mismatch"
+    assert report["observations"][0]["check"]["compared_rows"] == 21
+
+
+def test_malformed_amounts_are_refused_and_real_zero_or_negative_kept():
+    ds = data.default_dataset()
+    s = scope(["CA"], 2023, "place_of_performance")
+    plan = RequestPlan(operation="values", required_scopes=[s])
+    for bad in ("true", '"abc"', '"313116922"', "[1]"):
+        report, _ = build_live_report("x", plan, [(s, synthetic(s, "C1", bad))], ds)
+        assert report["status"] == "unsupported" and "not a number" in report["unsupported_reason"], bad
+    nan = synthetic(s, "C1", "0")
+    nan.response_bytes = nan.response_bytes.replace(b'"aggregated_amount": 0', b'"aggregated_amount": NaN')
+    assert build_live_report("x", plan, [(s, nan)], ds)[0]["status"] == "unsupported"
+    for ok, shown in (("0", "0.00"), ("-5.25", "-5.25")):
+        report, _ = build_live_report("x", plan, [(s, synthetic(s, "C1", ok))], ds)
+        assert report["observations"][0]["amount"] == shown

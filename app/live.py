@@ -40,7 +40,7 @@ from dataclasses import dataclass, replace
 from decimal import Decimal
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from . import data
 
@@ -60,6 +60,7 @@ STATE_NAMES = {
     "RI": "Rhode Island", "SC": "South Carolina", "SD": "South Dakota", "TN": "Tennessee", "TX": "Texas",
     "UT": "Utah", "VT": "Vermont", "VA": "Virginia", "WA": "Washington", "WV": "West Virginia",
     "WI": "Wisconsin", "WY": "Wyoming", "DC": "the District of Columbia", "PR": "Puerto Rico", "GU": "Guam",
+    "VI": "the U.S. Virgin Islands", "AS": "American Samoa", "MP": "the Northern Mariana Islands",
 }
 
 
@@ -79,6 +80,24 @@ class Period(BaseModel):
 class Geography(BaseModel):
     basis: Literal["recipient_location", "place_of_performance", "national"]
     states: list[str] = []
+
+    @field_validator("states")
+    @classmethod
+    def known_distinct_codes(cls, v: list[str]) -> list[str]:
+        """Postal codes are upper-cased, must be known, and may not repeat ("ca" is CA; CA, CA is refused)."""
+        codes = [c.strip().upper() for c in v]
+        unknown = [c for c in codes if c not in STATE_NAMES]
+        if unknown:
+            raise ValueError(f"unknown state code(s): {', '.join(unknown)}")
+        if len(set(codes)) != len(codes):
+            raise ValueError("a state code is repeated")
+        return codes
+
+    @model_validator(mode="after")
+    def states_match_basis(self) -> "Geography":
+        if (self.basis == "national") == bool(self.states):
+            raise ValueError("a national scope names no states; a state scope names at least one")
+        return self
 
 
 class Scope(BaseModel):
@@ -184,8 +203,16 @@ def evidence_problem(ev: Evidence) -> str | None:
         return f"the response is grouped by {r.get('group')!r}, not by fiscal year"
     if r.get("spending_level") != "transactions":
         return f"the response is at the {r.get('spending_level')!r} level, not the transaction level"
-    if any(set((row.get("time_period") or {})) != {"fiscal_year"} for row in r.get("results", [])):
+    results = r.get("results")
+    if not isinstance(results, list) or not all(isinstance(x, dict) for x in results):
+        return "the response has no list of results"
+    if any(not isinstance(x.get("time_period"), dict) or set(x["time_period"]) != {"fiscal_year"} for x in results):
         return "the response has periods other than whole fiscal years"
+    for x in results:
+        amount = x.get("aggregated_amount")
+        # JSON numbers are parsed as Decimal; true, strings and NaN are not amounts.
+        if amount is not None and not (isinstance(amount, Decimal) and amount.is_finite()):
+            return f"the amount {amount!r} is not a number"
     return None
 
 

@@ -136,3 +136,17 @@ def test_old_report_does_not_open_a_changed_extract(make_client, make_dataset):
     detail = c2.get(f"/api/reports/{rid}/years/2022", headers=h2)
     assert detail.status_code == 409 and "Source extract changed" in detail.json()["detail"]
     assert c2.get(f"/api/reports/{rid}", headers=h2).json()["source_current"] is False
+
+
+def test_a_model_timeout_falls_back_without_broadening_the_question(make_client):
+    """Expansion plan section 4: the offline fallback must keep the state the question names."""
+    def timeout(_messages):
+        raise TimeoutError("simulated model timeout")
+
+    c = make_client(scripts=[[timeout]])
+    h = login(c)
+    assert c.post("/api/invite", headers=h, json={"code": "test-invite"}).status_code == 200
+    rep = ask(c, h, q="what were dwsrf obligations in ca in fy2023?")
+    assert rep["mode"] == "offline" and "TimeoutError" in rep["mode_note"]
+    assert rep["status"] == "unsupported" and rep["answer"] is None and rep["chart"]["bars"] == []
+    assert "$" not in rep["unsupported_reason"]

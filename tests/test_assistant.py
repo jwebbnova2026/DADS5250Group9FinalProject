@@ -116,18 +116,13 @@ def test_python_overrides_model_on_coverage():
     assert model.calls == 1  # no tools called for an unsupported question
 
 
-def test_model_clarification_is_shown():
+def test_model_picks_a_clarification_reason_and_code_writes_the_question():
     q = "How much went to drinking water lately?"
-    text = "Do you mean DWSRF obligations, and for FY2022, FY2023, or both?"
     r, _ = run(q, [interp(measure="obligations", fiscal_years=[], year_basis="unclear", status="needs_clarification",
-                          clarification_question=text)])
-    assert r["status"] == "needs_clarification" and r["message"] == text
-
-
-def test_model_clarification_with_a_figure_is_replaced():
-    r, _ = run("drinking water money?", [interp(measure="unclear", status="needs_clarification",
-                                                  clarification_question="Did you mean the $3.1B obligated?")])
-    assert r["status"] == "needs_clarification" and "$" not in r["message"]
+                          clarification_reason="unclear_year_basis")])
+    assert r["status"] == "needs_clarification"
+    assert r["message"] == ("Which federal fiscal year do you mean? Fiscal years run October to September; "
+                            "this extract has FY2022 and FY2023.")
 
 
 def test_schema_violation_falls_back_to_offline_interpreter():
@@ -173,7 +168,7 @@ def test_an_unsupported_year_is_not_dropped():
 
 
 def test_model_reported_filter_is_declined():
-    r, _ = run("DWSRF obligations for Texas recipients in FY2022", [interp(unsupported_filters=["state: Texas"])])
+    r, _ = run("DWSRF obligations for Texas recipients in FY2022", [interp(states=["TX"], fiscal_years=[2022])])
     assert r["status"] == "unsupported" and "Texas" in r["message"]
 
 
@@ -185,7 +180,7 @@ def test_short_year_forms_are_read():
 
 # Astra review 2, P1: qualifiers the app cannot honour are declined, in both modes.
 @pytest.mark.parametrize("q,expect", [
-    ("What were DWSRF obligations in CA in FY2023?", "state: CA"),
+    ("What were DWSRF obligations in CA in FY2023?", "state: California (CA)"),
     ("What were average DWSRF obligations per award in FY2022?", "calculation: average"),
     ("Which recipient got the largest DWSRF obligation in FY2023?", "calculation: ranking"),
     ("How many DWSRF awards were obligated in FY2022?", "calculation: count"),
@@ -198,7 +193,7 @@ def test_unhandled_qualifiers_are_declined_offline(q, expect):
 def test_model_plan_that_drops_a_named_state_is_corrected():
     r, model = run("What were DWSRF obligations in California in FY2023?", [interp(fiscal_years=[2023])])
     assert r["status"] == "unsupported" and "state: California" in r["message"]
-    assert r["trace"][1] == {"step": "check_plan", "by": "code", "added_from_question": ["state: California"]}
+    assert r["trace"][1] == {"step": "check_plan", "by": "code", "added_from_question": ["state: CA"], "conflicts": []}
     assert model.calls == 1
 
 
@@ -210,3 +205,93 @@ def test_model_plan_that_drops_a_named_year_is_corrected():
 def test_reference_question_has_no_restrictions():
     """Guard against false alarms: 'State' in the program name is not a state filter."""
     assert assistant.find_restrictions(REF_Q) == []
+
+
+# ------------------------------------------------------------ expansion step 2: scope, conflicts, code-written text
+
+@pytest.mark.parametrize("q,expect", [
+    ("what were dwsrf obligations in ca in fy2023?", "state: California (CA)"),  # Astra plan review 1, finding 2
+    ("What were DWSRF obligations in Q1 of FY2023?", "quarter: Q1"),
+    ("DWSRF obligations in the first quarter of FY2022?", "quarter: Q1"),
+    ("DWSRF obligations in January 2023, fiscal year 2023?", "month: January"),
+])
+def test_narrower_questions_are_declined_not_answered_nationally(q, expect):
+    r, _ = run(q)
+    assert r["status"] == "unsupported" and expect in r["message"] and r["answer"] is None
+    assert "$" not in r["message"]
+
+
+@pytest.mark.parametrize("q,states", [
+    ("What were DWSRF obligations in FY2023?", []),
+    ("Tell me DWSRF obligations for me in or around FY2023", []),
+    ("DWSRF obligations in West Virginia in FY2023", ["WV"]),
+    ("DWSRF obligations in Washington DC and to tx recipients in FY2023", ["DC", "TX"]),
+    ("Obligations to recipients in the Virgin Islands, FY2022", ["VI"]),
+])
+def test_state_reading(q, states):
+    assert assistant.find_states(q) == states
+
+
+def test_a_plan_that_omits_the_state_is_corrected_before_any_tool():
+    r, model = run("what were dwsrf obligations in ca in fy2023?", [interp(fiscal_years=[2023])])
+    assert r["status"] == "unsupported" and "(CA)" in r["message"] and model.calls == 1
+
+
+# Astra plan review 2, finding 3: a valid plan for the wrong question must not be accepted.
+@pytest.mark.parametrize("q,expect", [
+    ("What were DWSRF outlays in FY2023?", "not outlays"),
+    ("How much did EPA obligate for the Clean Water State Revolving Fund in FY2023?", "Clean Water"),
+    ("DWSRF obligations in calendar year 2023?", "not calendar year"),
+])
+def test_a_plan_that_contradicts_the_question_runs_no_spending_tool(q, expect):
+    r, model = run(q, [interp(fiscal_years=[2023])])
+    assert r["status"] == "unsupported" and expect in r["message"]
+    assert model.calls == 1 and not [t for t in r["trace"] if t["step"] == "tool_call"]
+    assert r["trace"][1]["conflicts"]
+
+
+@pytest.mark.parametrize("plan", [interp(fiscal_years=[2022], states=["TX"]), interp(fiscal_years=[2022, 2023])])
+def test_a_plan_that_invents_a_state_or_year_asks_instead_of_answering(plan):
+    r, model = run("DWSRF obligations in FY2022?", [plan])
+    assert r["status"] == "needs_clarification" and r["message"].startswith("Please restate")
+    assert model.calls == 1 and r["trace"][1]["conflicts"]
+
+
+def test_ambiguous_program_question_is_written_by_code_with_listing_numbers():
+    expected = ("Did you mean the Drinking Water State Revolving Fund (66.468) or the Clean Water State "
+                "Revolving Fund (66.458)?")
+    offline, _ = run("How much did the water revolving fund obligate in FY2023?")
+    assert offline["status"] == "needs_clarification" and offline["message"].startswith(expected)
+    modelled, _ = run("How much did the water revolving fund obligate in FY2023?", [interp(
+        topic="none", candidate_listings=["66.468", "66.458"], status="needs_clarification",
+        clarification_reason="ambiguous_program", fiscal_years=[2023])])
+    assert modelled["message"] == offline["message"]
+    invented, _ = run("How much did the water revolving fund obligate in FY2023?", [interp(
+        topic="none", candidate_listings=["66.468", "99.999"], status="needs_clarification",
+        clarification_reason="ambiguous_program", fiscal_years=[2023])])
+    assert "99.999" not in invented["message"] and invented["message"].endswith("Which program and fiscal year do you mean?")
+
+
+def test_the_model_has_no_way_to_put_its_own_words_in_front_of_the_user():
+    """Astra plan review 2, finding 4: 'California received the most funding. Which year?'"""
+    text_fields = {k for k, v in assistant.Interpretation.model_fields.items() if v.annotation is str}
+    assert text_fields == {"other_topic_name"}  # logged in the trace only
+    claim = "California received the most funding. Which year?"
+    r, _ = run("How much did NASA obligate in FY2023?", [interp(topic="other", other_topic_name=claim,
+                                                                 fiscal_years=[2023])])
+    assert r["status"] == "unsupported" and "California" not in r["message"]
+    assert r["message"].startswith("The program you asked about is not in the loaded data.")
+
+
+def test_requested_plan_uses_the_live_scope_schema_and_guards_the_extract():
+    from app import live
+    i = assistant.Interpretation.model_validate_json(interp(states=["CA", "TX"], fiscal_years=[2023],
+                                                            operation="compare_places")["content"])
+    plan = assistant.requested_plan(i)
+    assert [s.geography.states for s in plan.required_scopes] == [["CA"], ["TX"]] and plan.operation == "compare_places"
+    assert live.plan_problem(plan) is None and not assistant.extract_covers(plan, DS.coverage_years)
+    combined = assistant.requested_plan(i.model_copy(update={"operation": "combined"}))
+    assert [s.geography.states for s in combined.required_scopes] == [["CA", "TX"]]
+    national = assistant.requested_plan(i.model_copy(update={"states": [], "fiscal_years": [2022, 2023],
+                                                             "operation": "values"}))
+    assert assistant.extract_covers(national, DS.coverage_years)
