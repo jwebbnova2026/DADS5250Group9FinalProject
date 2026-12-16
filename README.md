@@ -47,7 +47,7 @@ uvicorn app.main:create_app --factory --port 8000
 
 On macOS or Linux, use `source .venv/bin/activate` and `cp .env.example .env` for those two steps.
 
-`python -m pytest` runs 220 offline tests in a few seconds. Tests never call the network or the model: USAspending answers are replayed from `tests/fixtures/usaspending`. Live checks are marked `live` and skipped.
+`python -m pytest` runs 236 offline tests in a few seconds. Tests never call the network or the model: USAspending answers are replayed from `tests/fixtures/usaspending`. Live checks are marked `live` and skipped.
 
 ## Try it
 
@@ -89,7 +89,8 @@ app/assistant.py   interpret -> decide -> tools -> validate -> render (the three
 app/prompts.py     the two prompts the model sees
 app/store.py       SQLite: accounts, sessions, private reports, saved evidence, daily model-run counter
 app/live.py        live reports: evidence matching, cross-check, code-written text
-govtools/          government data tools: scope schema, endpoint allowlist, timeouts, size cap, cache, USAspending
+govtools/          government data tools: scope schema, endpoint allowlist, timeouts, size cap, cache, USAspending;
+                   mcp_server.py is our MCP server over them, mcp_client.py the backend's client
 app/main.py        FastAPI endpoints
 app/static/        backend test page (not the product UI)
 data/              dated extract, source.json, verification.json, candidate_topics.json

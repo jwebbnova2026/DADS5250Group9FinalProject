@@ -17,7 +17,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from govtools.http import Fetcher, Transport
+from contextlib import asynccontextmanager
+
+from govtools.http import Transport
+from govtools.tools import DirectTools, FallbackTools, Tools
 
 from . import assistant, data, live
 from .store import Store
@@ -34,6 +37,7 @@ class Settings:
     max_model_calls_per_run: int = 4
     model_runs_per_day: int = 40
     live_sources: bool = True  # kill switch for the government API tools (LIVE_SOURCES=off)
+    govtools_mcp: bool = True  # call the tools through our MCP server (GOVTOOLS_MCP=off: import them directly)
     max_tool_calls_per_run: int = 6
     allowed_origins: list[str] = field(default_factory=lambda: ["*"])
     db_path: str = "var/app.db"
@@ -55,6 +59,7 @@ class Settings:
             max_model_calls_per_run=int(os.getenv("MAX_MODEL_CALLS_PER_RUN", "4")),
             model_runs_per_day=int(os.getenv("MODEL_RUNS_PER_DAY", "40")),
             live_sources=os.getenv("LIVE_SOURCES", "on").strip().lower() not in ("off", "0", "false", "no"),
+            govtools_mcp=os.getenv("GOVTOOLS_MCP", "on").strip().lower() not in ("off", "0", "false", "no"),
             max_tool_calls_per_run=int(os.getenv("MAX_TOOL_CALLS_PER_RUN", "6")),
             allowed_origins=[o.strip() for o in os.getenv("ALLOWED_ORIGINS", "*").split(",") if o.strip()],
             db_path=db if Path(db).is_absolute() else str(ROOT / db),
@@ -142,15 +147,29 @@ def source_info(ds: data.Dataset) -> dict:
 
 def create_app(settings: Settings | None = None, dataset: data.Dataset | None = None,
                model_factory: Callable[[Settings], assistant.ModelClient] | None = None,
-               transport: Transport | None = None) -> FastAPI:
-    """transport: how govtools reaches USAspending (default: the network). Tests pass recorded responses."""
+               transport: Transport | None = None, tools: Tools | None = None) -> FastAPI:
+    """transport: how govtools reaches USAspending (default: the network); tests pass recorded responses,
+    and then the tools are called directly. tools: a ready tools object (tests pass an in-process MCP server).
+    By default the tools run in our MCP server (python -m govtools.mcp_server), with the direct path as fallback."""
     settings = settings or Settings.from_env()
     ds = dataset or data.default_dataset()
-    fetcher = Fetcher(transport) if settings.live_sources else None
+    if not settings.live_sources:
+        tools = None
+    elif tools is None and settings.govtools_mcp and transport is None:
+        from govtools.mcp_client import McpTools  # imported only when MCP is used
+        tools = FallbackTools(McpTools(), DirectTools())
+    elif tools is None:
+        tools = DirectTools(transport)
+
+    @asynccontextmanager
+    async def lifespan(_app):
+        yield
+        if tools is not None:
+            tools.close()  # stops the MCP server subprocess, if one was started
     store = Store(settings.db_path, settings.demo_accounts)
     model_factory = model_factory or (lambda s: assistant.OpenAIClient(s.openai_api_key, s.openai_model))
 
-    app = FastAPI(title="Government spending research assistant (DADS5250 demo)", version="2.0")
+    app = FastAPI(title="Government spending research assistant (DADS5250 demo)", version="2.0", lifespan=lifespan)
     # allow_private_network lets a page served from https://*.lovable.app call this API on
     # localhost in Chrome (Private Network Access preflight). Auth is a bearer token, not cookies.
     app.add_middleware(CORSMiddleware, allow_origins=settings.allowed_origins, allow_methods=["*"],
@@ -204,7 +223,8 @@ def create_app(settings: Settings | None = None, dataset: data.Dataset | None = 
         return {"name": assistant.TOPIC_NAME, "reference_question":
                 "How much did the federal government obligate for the Drinking Water State Revolving Fund in FY2022 and FY2023?",
                 "source": source_info(ds),
-                "live_sources": {"enabled": fetcher is not None, "programs": dict(live.KNOWN_PROGRAMS),
+                "live_sources": {"enabled": tools is not None,
+                                 "via": None if tools is None else ("mcp" if isinstance(tools, FallbackTools) else "direct"), "programs": dict(live.KNOWN_PROGRAMS),
                                  "first_fiscal_year": assistant.FIRST_LIVE_FY,
                                  "last_fiscal_year": assistant.last_complete_fy(),
                                  "max_requests_per_question": settings.max_tool_calls_per_run}}
@@ -234,7 +254,7 @@ def create_app(settings: Settings | None = None, dataset: data.Dataset | None = 
 
         model = assistant.CappedModel(model_factory(settings), settings.max_model_calls_per_run) if mode == "model" else None
         run = lambda m: assistant.run_question(body.question.strip(), ds, m, prior_q, prior_c,  # noqa: E731
-                                               fetcher=fetcher, max_tool_calls=settings.max_tool_calls_per_run)
+                                               tools=tools, max_tool_calls=settings.max_tool_calls_per_run)
         try:
             result = run(model)
         except Exception as e:  # network or provider failure: answer offline rather than fail the demo

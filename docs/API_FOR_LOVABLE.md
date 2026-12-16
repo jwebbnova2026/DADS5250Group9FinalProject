@@ -255,12 +255,12 @@ Authorization: Bearer 6q9w...Uff8
     {"step": "interpret", "technique": "structured output + clarification prompt", "by": "model", "interpretation": "..."},
     {"step": "check_plan", "by": "code", "added_from_question": [], "conflicts": []},
     {"step": "decide", "by": "code", "status": "answered", "fiscal_years": [2023], "route": "live"},
-    {"step": "tool_call", "technique": "government API tool (govtools)", "by": "code", "tool": "get_obligations",
-     "arguments": {"scope": "DWSRF (66.468) obligations, recipients located in California, FY2023"},
+    {"step": "tool_call", "technique": "government API tool (govtools MCP server)", "by": "code", "tool": "get_obligations",
+     "arguments": {"scope": "DWSRF (66.468) obligations, recipients located in California, FY2023"}, "via": "mcp",
      "result": {"retrieved": true, "citation_id": "C1", "retrieved_at_utc": "2026-12-16T03:28:05Z",
                 "response_sha256": "15507ca749e82e8f2f63aa3ec6353d4a3a9b7ea1271b812959bded5cb832b688"}},
-    {"step": "tool_call", "technique": "government API tool (govtools)", "by": "code", "tool": "get_obligations",
-     "arguments": {"scope": "DWSRF (66.468) obligations, recipients located in Texas, FY2023"},
+    {"step": "tool_call", "technique": "government API tool (govtools MCP server)", "by": "code", "tool": "get_obligations",
+     "arguments": {"scope": "DWSRF (66.468) obligations, recipients located in Texas, FY2023"}, "via": "mcp",
      "result": {"retrieved": true, "citation_id": "C2", "retrieved_at_utc": "2026-12-16T03:28:05Z",
                 "response_sha256": "4083af2537877a768d117fa1e0a55b865272f6f9b9f842bdcef6ec78f01cc2f7"}}
   ],
@@ -271,7 +271,7 @@ Authorization: Bearer 6q9w...Uff8
 ```
 
 Notes for Adam:
-- **Who did what (`trace`).** In a live report the model makes one call, to interpret the question (`interpret`, its fields shortened to `"..."` here). Python checks that interpretation against the question (`check_plan`), decides the route (`decide`), and makes one USAspending request per required figure (`tool_call`, `"by": "code"`). The model does not call the live tools, and it writes no text. Model tool calling is shown by extract answers (`get_fiscal_year_totals`, `"by": "model"`).
+- **Who did what (`trace`).** In a live report the model makes one call, to interpret the question (`interpret`, its fields shortened to `"..."` here). Python checks that interpretation against the question (`check_plan`), decides the route (`decide`), and makes one USAspending request per required figure (`tool_call`, `"by": "code"`), through our MCP server (`"via": "mcp"`). If the MCP server cannot start, the same tools run in-process and `via` says `"direct (MCP unavailable: ...)"`. The model does not call the live tools, and it writes no text. Model tool calling is shown by extract answers (`get_fiscal_year_totals`, `"by": "model"`).
 - The two bars are separate requests, one per state. A question for "California and Texas **combined**" returns one observation with `"states": ["CA", "TX"]` ($790,377,922.00 on the same date) and one bar. It never appears as a third bar beside the two states.
 - `request_plan` records what was asked before anything was fetched: the operation (`values`, `compare_places`, `compare_years` or `combined`) and one scope per required figure. Each scope has exactly one period. It is for the "How this answer was produced" panel. The frontend does not need to read it.
 - `comparison.direction` is `"higher"`, `"lower"` or `"equal"` between places, and `"rose"`, `"fell"` or `"unchanged"` between years. The answer sentence already says it, so the field is only for styling. Over time, `comparison` also has `percent_change`. It is `null` when the starting amount is zero or negative, because no percentage is meaningful then.

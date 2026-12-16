@@ -32,8 +32,8 @@ from datetime import date
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
-from govtools.http import Fetcher, ToolError
-from govtools.usaspending import get_obligations
+from govtools.http import ToolError
+from govtools.tools import Tools
 
 from . import data, live
 from .prompts import INTERPRET_PROMPT, RETRIEVE_PROMPT
@@ -905,7 +905,7 @@ class OpenAIClient:
 
 # ---------------------------------------------------------------- one run
 
-def fetch_live(plan: live.RequestPlan, fetcher: Fetcher, trace: list[dict]) -> tuple[list, str]:
+def fetch_live(plan: live.RequestPlan, tools: Tools, trace: list[dict]) -> tuple[list, str]:
     """Fetch every required scope with the obligations tool, one request per scope (plan section 4).
 
     Returns (evidence pairs, "") or ([], a code-written reason) as soon as one request fails: a
@@ -916,10 +916,13 @@ def fetch_live(plan: live.RequestPlan, fetcher: Fetcher, trace: list[dict]) -> t
         step = {"step": "tool_call", "technique": "government API tool (govtools)", "by": "code",
                 "tool": "get_obligations", "arguments": {"scope": live.scope_label(s)}}
         try:
-            ev = get_obligations(s, fetcher, f"C{n}")
+            ev, via = tools.fetch(s, f"C{n}")
         except (ToolError, live.NotRepresentable) as e:
             trace.append({**step, "result": {"error": str(e)}})
             return [], f"USAspending did not return a usable result for {live.scope_label(s)} ({e}), so no figures are shown."
+        if via == "mcp":
+            step["technique"] = "government API tool (govtools MCP server)"
+        step["via"] = via
         trace.append({**step, "result": {"retrieved": True, "citation_id": ev.citation_id,
                                          "retrieved_at_utc": ev.retrieved_at_utc, "response_sha256": ev.sha256}})
         evidence.append((s, ev))
@@ -928,8 +931,8 @@ def fetch_live(plan: live.RequestPlan, fetcher: Fetcher, trace: list[dict]) -> t
 
 def run_question(question: str, ds: data.Dataset, model: CappedModel | None = None,
                  prior_question: str = "", prior_clarification: str = "",
-                 fetcher: Fetcher | None = None, max_tool_calls: int = 6) -> dict:
-    """Answer one question. `model` None means offline mode. `fetcher` None means the live tools
+                 tools: Tools | None = None, max_tool_calls: int = 6) -> dict:
+    """Answer one question. `model` None means offline mode. `tools` None means the live tools
     are off, so only the verified extract can answer.
 
     When the question replies to a clarification, the model sees the whole exchange;
@@ -971,7 +974,7 @@ def run_question(question: str, ds: data.Dataset, model: CappedModel | None = No
         trace.append({"step": "check_plan", "by": "code", "added_from_question": added, "conflicts": conflicts})
 
     # 2. decide
-    live_on = fetcher is not None
+    live_on = tools is not None
     decision = decide(interp, ds.coverage_years, find_other_topic(combined), conflicts, live_on, combined)
     plan, route = None, None
     if decision.status == "answered":
@@ -1001,7 +1004,7 @@ def run_question(question: str, ds: data.Dataset, model: CappedModel | None = No
                 "answer": None, "trace": trace, "model_calls": calls()}
 
     if route == "live":  # 3. retrieve with the government tools; code writes the report (app/live.py)
-        evidence, problem = fetch_live(plan, fetcher, trace)
+        evidence, problem = fetch_live(plan, tools, trace)
         if problem:
             return {"status": "unsupported", "route": "live", "message": problem, "years": [], "combined_question": combined,
                     "answer": None, "plan": plan, "evidence": [], "trace": trace, "model_calls": calls()}

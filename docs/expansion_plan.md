@@ -1,6 +1,6 @@
 # Expansion plan: live tools and guardrails (branch `expand-capabilities`)
 
-**Status: DRAFT 3, approved by Astra's third review.** Build step 1 (the report contract: `app/live.py`, the `evidence` table, the citation route) is committed (`351b445`) and approved in Astra's re-review. Build step 2 (shared scope, contradiction checks, code-written clarifications, in `app/assistant.py` and `app/prompts.py`) is committed (`55d86bb`). The fixes from Astra's step 2 review are in `f54c363`, which Astra's re-review kept, and the re-review fixes are in `168fcf6` (section 19). Build step 3 (`govtools` and live answers through `POST /api/ask`) is committed (`b069208`). Astra's review kept the design. Its fixes are in `0c4e9cd` (section 21), which the re-review kept, and the re-review fixes follow it (section 22). Later steps are not built. Draft 2 answered Astra's first review (`docs/Archive/expansion-plan-review.md` in the main project folder). Draft 3 answers the second (`docs/Archive/expansion-plan-review-2.md`). The last section maps each finding to the section that answers it. Items marked **[DECIDE]** need the team.
+**Status: DRAFT 3, approved by Astra's third review.** Build step 1 (the report contract: `app/live.py`, the `evidence` table, the citation route) is committed (`351b445`) and approved in Astra's re-review. Build step 2 (shared scope, contradiction checks, code-written clarifications, in `app/assistant.py` and `app/prompts.py`) is committed (`55d86bb`). The fixes from Astra's step 2 review are in `f54c363`, which Astra's re-review kept, and the re-review fixes are in `168fcf6` (section 19). Build step 3 (`govtools` and live answers through `POST /api/ask`) is committed (`b069208`). Astra's review kept the design. Its fixes are in `0c4e9cd` (section 21), which the re-review kept, and the re-review fixes are in `743e44b` (section 22). Build step 4 (our MCP server, with FastAPI as its client) is built and waiting for Astra's review (section 23). Later steps are not built. Draft 2 answered Astra's first review (`docs/Archive/expansion-plan-review.md` in the main project folder). Draft 3 answers the second (`docs/Archive/expansion-plan-review-2.md`). The last section maps each finding to the section that answers it. Items marked **[DECIDE]** need the team.
 
 ## 1. Goal and invariants
 
@@ -319,4 +319,43 @@ Verdict: keep `0c4e9cd`. Resolve the scope and clarification issues before recor
 | 3. On a failed cross-check, the page said "no figures are shown" and then printed California's amount; extract reports showed "0 tool calls" | The page lists observations only for an answered live report. An unsupported report shows its reason and the citation links, and the saved evidence opens only on request. When `tool_calls` is absent, the count comes from the trace. `docs/API_FOR_LOVABLE.md` gives Adam the same rule for mismatches. Node page tests cover both cases. They fail on the previous page. |
 
 **Changes to the evaluation set, offline:** in addition to dev-10 and dev-15 (section 21), "Did the DWSRF grants improve water quality between FY2022 and FY2023?" is now declined, because "improve" and "quality" are not recognised. Before, it asked about the measure. A cause-and-effect question is outside the assistant's scope either way. In model mode the same word check now applies, so an unusual paraphrase may be declined for its wording. That is the cost of one shared check. The suite has 220 offline tests.
+
+## 23. Build step 4 as built (for review)
+
+**What exists now.**
+
+- **`govtools/mcp_server.py`**, our read-only MCP server, built with the official MCP Python SDK (`mcp==2.3.0`, `MCPServer`). It is started with `python -m govtools.mcp_server` and talks over stdio. It offers one tool, `get_obligations(scope, citation_id)`, annotated as read-only, idempotent and open-world. Its arguments are the shared `Scope` schema.
+  - The structured result holds the saved request, the retrieval time, the response SHA-256 and the raw response bytes in base64, so the hash is unchanged.
+  - The text content names the scope only, so a model reading tool text never sees an amount.
+  - Refusals (allowlist, timeout, unrecorded request, malformed response, unknown program) come back as `is_error` results carrying govtools' code-written reason. Any other exception is masked by the SDK.
+  - `GOVTOOLS_REPLAY=<folder>` makes the server replay recorded responses, for tests and offline demos.
+- **`govtools/mcp_client.py`.** `McpTools` starts the server on first use and keeps one MCP session open on a background event loop, so FastAPI's synchronous handlers can call it without starting a process per question.
+  - It rebuilds `Evidence` from the structured result and refuses it unless the bytes hash to the reported SHA-256 and the request body is exactly the one govtools builds for the scope.
+  - A scope that cannot be represented is refused before any call.
+  - A server that cannot start, crashes or stops answering raises `McpUnavailable` and resets the session.
+- **`govtools/tools.py`.** One interface, `fetch(scope, citation_id) -> (Evidence, via)`, with three implementations:
+  - `DirectTools`, the in-process path.
+  - `McpTools`, the MCP path.
+  - `FallbackTools`, which tries MCP first and uses the direct path, with the same guardrails, only if the MCP server itself is unavailable. A tool's refusal is never retried elsewhere.
+- **The app.** By default `create_app` uses `FallbackTools(McpTools(), DirectTools())`. `GOVTOOLS_MCP=off` uses the direct path. FastAPI's lifespan closes the session, which stops the subprocess; no process was left after the server stopped. Each `tool_call` trace entry records `via` (`"mcp"`, `"direct"` or `"direct (MCP unavailable: ...)"`). `/api/topic` reports `live_sources.via`. Lovable still has one connection, to FastAPI.
+
+**Limits (section 9).** These are unchanged and now tested at their edges. Six requests (three states, two years) are made. Seven are declined with none made. With the model-call cap at 1, the single interpretation call still yields a live answer, because code makes the requests. The optional-source case belongs to step 6 (context pages).
+
+**Not done in this step, by design.** `find_programs` and `get_context` are not served yet. `get_context` is step 6, and `find_programs` is unnecessary while the two programs are a fixed list. `lookup_verified_extract` stays in the app, because it reads the app's dataset and its verification. Code still calls the tools, as Astra agreed in the step 3 review. The MCP layer is the boundary the plan asked for, and it does not hand tool choice to the model.
+
+**Tests.** `tests/test_mcp.py` (16 tests) covers:
+
+- The tool listing, the annotations and the input and output schemas.
+- Tool text with no amount.
+- Refusal reasons.
+- Byte-exact evidence through the client.
+- Refusals raised as `ToolError`.
+- An unrepresentable scope refused before any call.
+- Three kinds of tampered evidence, with an untampered control.
+- Fallback when the server cannot start.
+- The real `python -m govtools.mcp_server` subprocess replaying fixtures.
+- Adam's question through the API via MCP.
+- The three limit tests.
+
+Turning off the client's hash and request check makes two of the tampering tests fail. The Lovable example's trace now shows `"via": "mcp"` and is compared with an in-process MCP run. By hand, against the running server: Adam's question went through the MCP subprocess and the real USAspending API in 1.2 seconds (including the server start), and both figures matched the extract. CWSRF FY2022 then came back in 0.25 seconds: $2,320,705,000.00, live and not recorded. The suite has 236 offline tests.
 

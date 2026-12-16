@@ -289,9 +289,16 @@ def test_every_place_for_every_year_is_expanded_only_when_asked(make_client):
 
 
 def test_the_lovable_example_trace_is_what_a_model_run_records(make_client):
-    """Astra step 3 review: the doc credited the model with the live tool calls. One model call; code fetches."""
-    c, h, t = recorder_client(make_client, [interp(states=["CA", "TX"], fiscal_years=[2023], operation="compare_places",
-                                                   geography_basis="recipient_location")])
+    """Astra step 3 review: the doc credited the model with the live tool calls. One model call; code fetches,
+    through our MCP server (the default path, here in-process with recorded responses)."""
+    from govtools.mcp_client import McpTools
+    from govtools.mcp_server import build_server
+    from govtools.tools import DirectTools, FallbackTools
+    tools = FallbackTools(McpTools(build_server(RecordedTransport(FIXTURES))), DirectTools(RecordedTransport(FIXTURES)))
+    c = make_client(live=True, tools=tools, scripts=[[interp(states=["CA", "TX"], fiscal_years=[2023],
+                                                             operation="compare_places", geography_basis="recipient_location")]])
+    h = login(c)
+    c.post("/api/invite", headers=h, json={"code": "test-invite"})
     rep = ask(c, h, ADAM_Q)
     doc = doc_example(1)
     ours = [dict(x, interpretation="...") if "interpretation" in x else x for x in rep["trace"]]
