@@ -31,6 +31,7 @@ class Evidence:
     request_body: dict
     retrieved_at_utc: str
     response_bytes: bytes
+    replayed: bool = False  # True: the bytes came from a recording (GOVTOOLS_REPLAY, tests), not a new request
 
     @property
     def sha256(self) -> str:
@@ -71,7 +72,8 @@ def get_obligations(scope: Scope, fetcher: Fetcher, citation_id: str = "C?") -> 
     """Fetch one scope's obligations. Raises NotRepresentable or ToolError, never returns a guess."""
     body = spending_over_time_request(scope)  # raises NotRepresentable
     raw, retrieved = fetcher.post(SPENDING_OVER_TIME, body)
-    ev = Evidence(citation_id, SPENDING_OVER_TIME, "POST", body, retrieved, raw)
+    ev = Evidence(citation_id, SPENDING_OVER_TIME, "POST", body, retrieved, raw,
+                  replayed=getattr(fetcher.transport, "replayed", False))
     problem = evidence_problem(ev)
     if problem:
         raise ToolError(f"the USAspending response was refused: {problem}")

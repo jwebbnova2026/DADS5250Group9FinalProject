@@ -112,11 +112,13 @@ Authorization: Bearer 6q9w...Uff8
 
 This section follows `docs/expansion_plan.md` sections 3–6. **Built:** `report_kind`, saved live reports, `GET /api/reports/{id}` for both kinds, the citation detail route (build step 1), and since build step 3 **`POST /api/ask` returns live reports**. Examples 1 and 3 are checked against the code by `tests/test_live_reports.py`, and `tests/test_live_api.py` checks that asking example 1's question through `POST /api/ask` returns the same `answer`, `request_plan`, `observations`, `comparison` and `chart`. **Adam: please check the field names and the screen behaviour below.**
 
-**Which questions get a live report.** The nationwide DWSRF totals for FY2022 and FY2023 still come from the verified extract (an extract report, unchanged). A question the extract does not cover goes to USAspending and returns a live report, if it asks for obligations of the DWSRF (66.468) or the CWSRF (66.458) for whole federal fiscal years from FY2008 to the last completed year, nationwide or for named states. A question that would need more than 6 requests, or anything else (quarters, months, breakdowns, outlays, other programs), is declined as today, with `report_kind: "extract"` and no figures. `GET /api/topic` now includes `live_sources`: `enabled`, `programs`, `first_fiscal_year`, `last_fiscal_year`, `max_requests_per_question`.
+**Which questions get a live report.** The nationwide DWSRF totals for FY2022 and FY2023 still come from the verified extract (an extract report, unchanged). A question the extract does not cover goes to USAspending and returns a live report, if it asks for obligations of the DWSRF (66.468) or the CWSRF (66.458) for whole federal fiscal years from FY2008 to the last completed year, nationwide or for named states. A question that would need more than 6 requests, or anything else (quarters, months, breakdowns, outlays, other programs), is declined as today, with `report_kind: "extract"` and no figures. `GET /api/topic` now includes `live_sources`: `enabled`, `replay` (true when the backend answers only from recorded responses), `programs`, `first_fiscal_year`, `last_fiscal_year`, `max_requests_per_question`.
 
 **Follow-ups.** `follow_up_to` joins the new question to the earlier one only when the earlier report asked for clarification (`status: "needs_clarification"`). Any other report's ID is accepted, but the new question is then read on its own.
 
 **When a USAspending request fails** (timeout, error, refused response), the whole report comes back with `report_kind: "live"`, `status: "unsupported"`, `unsupported_reason` naming the scope that failed, `request_plan` filled in, and `observations`, `citations` empty, `chart` and `comparison` `null`. No figure is shown, even if the other requests succeeded. `trace` shows each request's result.
+
+**Recorded responses (`replayed`).** For an offline demo the backend can answer live questions from recorded USAspending responses instead of the network (`GOVTOOLS_REPLAY`, see the README). Such a report is still `report_kind: "live"` with the same fields, and its checks can still say `not_checked`. What tells you it is a recording is **`replayed: true`**, saved with the report: at the top level, on each citation (`citations[].replayed`) and in the citation detail (`replayed`). When it is true, show **"recorded USAspending response"** next to the answer and in the citation detail, instead of implying a fresh retrieval. It stays true when the report is reopened, even after replay is switched off. A real retrieval has `replayed: false`, as in example 1. Replay covers the government source only. For a fully offline rehearsal, also send `use_model: false` (untick the model checkbox), so no model call is made.
 
 ### What changes for the frontend
 
@@ -246,10 +248,10 @@ Authorization: Bearer 6q9w...Uff8
   "citations": [
     {"citation_id": "C1",
      "text": "USAspending.gov API, POST /api/v2/search/spending_over_time/, Assistance Listing 66.468, recipients located in CA, action dates 2022-10-01 to 2023-09-30, transaction level, retrieved 2026-12-16 03:28 UTC.",
-     "detail_path": "/api/reports/a41d7e0c93b25f18/citations/C1"},
+     "detail_path": "/api/reports/a41d7e0c93b25f18/citations/C1", "replayed": false},
     {"citation_id": "C2",
      "text": "USAspending.gov API, POST /api/v2/search/spending_over_time/, Assistance Listing 66.468, recipients located in TX, action dates 2022-10-01 to 2023-09-30, transaction level, retrieved 2026-12-16 03:28 UTC.",
-     "detail_path": "/api/reports/a41d7e0c93b25f18/citations/C2"}
+     "detail_path": "/api/reports/a41d7e0c93b25f18/citations/C2", "replayed": false}
   ],
   "trace": [
     {"step": "interpret", "technique": "structured output + clarification prompt", "by": "model", "interpretation": "..."},
@@ -266,7 +268,8 @@ Authorization: Bearer 6q9w...Uff8
   ],
   "model_calls": 1,
   "tool_calls": 2,
-  "max_tool_calls": 6
+  "max_tool_calls": 6,
+  "replayed": false
 }
 ```
 
@@ -311,6 +314,7 @@ Authorization: Bearer 6q9w...Uff8
   },
   "retrieved_at_utc": "2026-12-16T03:28:05Z",
   "response_sha256": "15507ca749e82e8f2f63aa3ec6353d4a3a9b7ea1271b812959bded5cb832b688",
+  "replayed": false,
   "spending_level": "transactions",
   "result_rows_used": [
     {"time_period": {"fiscal_year": "2023"}, "aggregated_amount": "313116922.00", "Grant_Obligations": "313116922.00"}

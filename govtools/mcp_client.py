@@ -144,7 +144,10 @@ class McpTools:
         sc = result.structured_content or {}
         try:
             raw = base64.b64decode(sc["response_base64"], validate=True)
-            ev = Evidence(sc["citation_id"], sc["endpoint"], sc["method"], sc["request_body"], sc["retrieved_at_utc"], raw)
+            if not isinstance(sc["replayed"], bool):
+                raise TypeError("replayed")
+            ev = Evidence(sc["citation_id"], sc["endpoint"], sc["method"], sc["request_body"], sc["retrieved_at_utc"],
+                          raw, replayed=sc["replayed"])
         except (KeyError, TypeError, ValueError):
             raise ToolError("the govtools MCP server returned a malformed result") from None
         if hashlib.sha256(raw).hexdigest() != sc.get("response_sha256") or ev.request_body != body:

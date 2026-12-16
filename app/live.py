@@ -122,7 +122,8 @@ def _base(question: str, plan: RequestPlan, mode: str, mode_note: str, trace: li
     return {"report_kind": "live", "question": question, "combined_question": question, "follows_up": None,
             "clarification_question": None, "mode": mode, "mode_note": mode_note,
             "request_plan": plan.model_dump(), "trace": list(trace or []), "model_calls": model_calls,
-            "tool_calls": tool_calls, "max_tool_calls": max_tool_calls}
+            "tool_calls": tool_calls, "max_tool_calls": max_tool_calls,
+            "replayed": False}  # True when any figure's evidence was a recorded response, not a new request
 
 
 def failed_live_report(question: str, plan: RequestPlan, reason: str, mode: str = "model", mode_note: str = "",
@@ -137,6 +138,7 @@ def build_live_report(question: str, plan: RequestPlan, evidence: list[tuple[Sco
                       model_calls: int = 0, max_tool_calls: int = 6) -> tuple[dict, list[Evidence]]:
     """Build a live report from a plan and its evidence. Returns (report, evidence to save)."""
     base = _base(question, plan, mode, mode_note, trace, model_calls, len(evidence), max_tool_calls)
+    base["replayed"] = any(ev.replayed for _, ev in evidence)
 
     problem = plan_problem(plan)
     if problem:
@@ -186,6 +188,7 @@ def build_live_report(question: str, plan: RequestPlan, evidence: list[tuple[Sco
                  f"{s.period.fiscal_year - 1}-10-01 to {s.period.fiscal_year}-09-30, transaction level, "
                  f"retrieved {ev.retrieved_at_utc[:16].replace('T', ' ')} UTC."),
         "detail_path": f"/api/reports/{{report_id}}/citations/{ev.citation_id}",
+        "replayed": ev.replayed,
     } for s, ev in zip(plan.required_scopes, used)]
 
     if withheld:
@@ -294,6 +297,7 @@ def citation_detail(report: dict, evidence: dict) -> dict:
     """What GET /api/reports/{id}/citations/{cid} returns: the saved request, its result and check."""
     response = json.loads(evidence["response_bytes"].decode("utf-8"), parse_float=Decimal, parse_int=Decimal)
     obs = [o for o in report.get("observations", []) if o["citation_id"] == evidence["citation_id"]]
+    cite = next((c for c in report.get("citations", []) if c["citation_id"] == evidence["citation_id"]), {})
     years = {o["scope"]["period"]["fiscal_year"] for o in obs}
     rows = []
     for fy in sorted(years):
@@ -306,6 +310,7 @@ def citation_detail(report: dict, evidence: dict) -> dict:
         "observation_ids": [o["observation_id"] for o in obs],
         "endpoint": evidence["endpoint"], "method": evidence["method"], "request_body": evidence["request_body"],
         "retrieved_at_utc": evidence["retrieved_at_utc"], "response_sha256": evidence["response_sha256"],
+        "replayed": bool(cite.get("replayed", False)),
         "spending_level": response.get("spending_level"), "result_rows_used": rows,
         "observations": [{"observation_id": o["observation_id"], "scope_label": o["scope_label"],
                           "amount": o["amount"], "amount_display": o["amount_display"]} for o in obs],

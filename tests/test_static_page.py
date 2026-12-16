@@ -105,3 +105,24 @@ def test_extract_reports_count_their_tool_calls_from_the_trace(make_client):
     h = login(c)
     out = render(c, h, ask(c, h, REF_Q))
     assert "1 tool calls" in out["answer_html"]
+
+
+def test_a_replayed_report_says_it_is_a_recording(make_client):
+    """Step 4 re-review: recorded evidence is labelled on the answer and on the opened citation."""
+    c = make_client(live=True)  # replays tests/fixtures/usaspending
+    h = login(c)
+    rep = ask(c, h, CWSRF_Q)
+    assert rep["replayed"] is True
+    out = render(c, h, rep)
+    assert "Recorded USAspending response" in out["answer_html"]
+    assert all("recorded USAspending response" in k["detail_html"] for k in out["clicks"])
+
+
+def test_a_live_report_has_no_recording_label(make_client):
+    from tests.test_mcp import Synthetic
+    c = make_client(live=True, transport=Synthetic())
+    h = login(c)
+    rep = ask(c, h, "DWSRF obligations to recipients in California in FY2021")
+    assert rep["status"] == "answered" and rep["replayed"] is False
+    out = render(c, h, rep)
+    assert "ecorded USAspending response" not in out["answer_html"] + "".join(k["detail_html"] for k in out["clicks"])

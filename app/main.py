@@ -241,7 +241,7 @@ def create_app(settings: Settings | None = None, dataset: data.Dataset | None = 
         return {"name": assistant.TOPIC_NAME, "reference_question":
                 "How much did the federal government obligate for the Drinking Water State Revolving Fund in FY2022 and FY2023?",
                 "source": source_info(ds),
-                "live_sources": {"enabled": tools is not None,
+                "live_sources": {"enabled": tools is not None, "replay": tools is not None and replay is not None,
                                  "via": None if tools is None else ("mcp" if isinstance(tools, FallbackTools) else "direct"), "programs": dict(live.KNOWN_PROGRAMS),
                                  "first_fiscal_year": assistant.FIRST_LIVE_FY,
                                  "last_fiscal_year": assistant.last_complete_fy(),

@@ -66,10 +66,10 @@ def test_two_state_report_is_exactly_the_lovable_example():
     report, evidence = two_state_report()
     doc = doc_example(1)
     for key in ("report_kind", "question", "status", "answer", "unsupported_reason", "request_plan",
-                "observations", "comparison", "chart", "tool_calls", "max_tool_calls", "model_calls"):
+                "observations", "comparison", "chart", "tool_calls", "max_tool_calls", "model_calls", "replayed"):
         assert report[key] == doc[key], key
     for ours, theirs in zip(report["citations"], doc["citations"]):
-        assert ours["text"] == theirs["text"]
+        assert ours["text"] == theirs["text"] and ours["replayed"] == theirs["replayed"] is False
         assert ours["detail_path"].replace("{report_id}", doc["report_id"]) == theirs["detail_path"]
     assert [e.sha256 for e in evidence] == [
         "15507ca749e82e8f2f63aa3ec6353d4a3a9b7ea1271b812959bded5cb832b688",
@@ -98,6 +98,7 @@ def test_each_bar_resolves_through_its_observation_to_its_own_citation(make_clie
     for key in doc:
         if key not in ("report_id", "response_messages"):  # the doc shortens USAspending's notices
             assert detail[key] == doc[key], key
+    assert detail["replayed"] is False  # the doc shows a real retrieval, as does this evidence
 
 
 # ---------------------------------------------------------------- reopening and ownership

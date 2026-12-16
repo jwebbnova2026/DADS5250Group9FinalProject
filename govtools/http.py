@@ -84,6 +84,8 @@ class RecordedTransport:
     stem's endpoint and retrieval time. A request that was not recorded is refused, never invented.
     """
 
+    replayed = True  # evidence from this transport is marked as a recording, never as a live retrieval
+
     def __init__(self, folder: Path):
         self.folder = Path(folder)
         index = json.loads((self.folder / "index.json").read_text(encoding="utf-8"))

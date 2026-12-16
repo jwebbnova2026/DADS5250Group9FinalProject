@@ -47,6 +47,7 @@ class ObligationsResult(BaseModel):
     retrieved_at_utc: str
     response_sha256: str
     response_base64: str
+    replayed: bool  # True when the server answered from GOVTOOLS_REPLAY recordings
 
 
 def _label(scope: Scope) -> str:
@@ -75,7 +76,8 @@ def build_server(transport: Transport | None = None) -> MCPServer:
         result = ObligationsResult(citation_id=ev.citation_id, scope_label=_label(scope), endpoint=ev.endpoint,
                                    method=ev.method, request_body=ev.request_body, retrieved_at_utc=ev.retrieved_at_utc,
                                    response_sha256=ev.sha256,
-                                   response_base64=base64.b64encode(ev.response_bytes).decode("ascii"))
+                                   response_base64=base64.b64encode(ev.response_bytes).decode("ascii"),
+                                   replayed=ev.replayed)
         # The text a model would read names the scope only; the evidence goes to the application.
         text = f"Retrieved {result.scope_label} as citation {ev.citation_id}. The amount is for the application only."
         return CallToolResult(content=[TextContent(type="text", text=text)], structured_content=result.model_dump())

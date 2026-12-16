@@ -125,6 +125,8 @@ def tampering_server(change):
     (lambda o: o.update(response_sha256="0" * 64), "does not match"),             # bytes do not match the hash
     (lambda o: o["request_body"]["filters"].update(program_numbers=["66.458"]), "does not match"),  # wrong request
     (lambda o: o.pop("response_base64"), "malformed"),
+    (lambda o: o.pop("replayed"), "malformed"),            # the recording flag is required ...
+    (lambda o: o.update(replayed="no"), "malformed"),      # ... and must be a boolean
 ])
 def test_evidence_that_does_not_match_is_refused(change, why):
     tools = McpTools(tampering_server(change))
@@ -287,7 +289,11 @@ def ask_offline(app, q):
         h = login(c)
         rep = ask(c, h, q, use_model=False)
         if rep["status"] == "answered":
-            rep["retrieved"] = c.get(f"/api/reports/{rep['report_id']}/citations/C1", headers=h).json()["retrieved_at_utc"]
+            detail = c.get(f"/api/reports/{rep['report_id']}/citations/C1", headers=h).json()
+            rep["retrieved"] = detail["retrieved_at_utc"]
+            # Step 4 re-review: every replayed answer says so, in the report, its citations and the detail.
+            assert rep["replayed"] is True and detail["replayed"] is True
+            assert all(cite["replayed"] is True for cite in rep["citations"])
         return rep, c.get("/api/topic").json()["live_sources"]
 
 
@@ -319,6 +325,37 @@ def test_replay_fallback_after_a_failed_mcp_start_uses_the_recordings(tmp_path, 
     assert seen == [FIXTURES.resolve()]
     assert rep["status"] == "answered" and tool_calls(rep)[0]["via"].startswith("direct (MCP unavailable")
     assert no_network == []
+
+
+def test_the_recording_flag_survives_reopening_after_replay_is_switched_off(tmp_path, no_network):
+    app = create_app(replay_settings(tmp_path, govtools_mcp=False))
+    with TestClient(app) as c:
+        h = login(c)
+        rep = ask(c, h, "What were Clean Water State Revolving Fund obligations in FY2023?", use_model=False)
+        assert rep["status"] == "answered" and rep["replayed"] is True
+        assert c.get("/api/topic").json()["live_sources"]["replay"] is True
+    off = Settings(demo_accounts={"researcher_a": "pw-a"}, db_path=str(tmp_path / "t.db"), live_sources=False)
+    with TestClient(create_app(off)) as c:
+        h = login(c)
+        reopened = c.get(f"/api/reports/{rep['report_id']}", headers=h).json()
+        detail = c.get(f"/api/reports/{rep['report_id']}/citations/C1", headers=h).json()
+    assert reopened == rep and reopened["replayed"] is True and reopened["citations"][0]["replayed"] is True
+    assert detail["replayed"] is True and no_network == []
+
+
+def test_a_new_retrieval_is_not_marked_as_a_recording():
+    """A transport that is not a recording (here a synthetic one) gives replayed=False on both paths."""
+    async def call():
+        async with Client(build_server(Synthetic())) as c:
+            return await c.call_tool("get_obligations", {"scope": scope(states=["CA"]).model_dump()})
+    assert run(call()).structured_content["replayed"] is False
+    tools = McpTools(build_server(Synthetic()))
+    try:
+        assert tools.fetch(scope(states=["CA"]), "C1")[0].replayed is False
+    finally:
+        tools.close()
+    assert DirectTools(Synthetic()).fetch(scope(states=["CA"]), "C1")[0].replayed is False
+    assert DirectTools(RecordedTransport(FIXTURES)).fetch(scope(states=["CA"]), "C1")[0].replayed is True
 
 
 def test_a_missing_replay_folder_stops_startup(tmp_path, no_network):
