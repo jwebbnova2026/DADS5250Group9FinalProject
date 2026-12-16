@@ -910,8 +910,9 @@ class OpenAIClient:
     def moderate(self, text: str) -> dict:
         """{"flagged": bool, "categories": [names]} from the moderation endpoint (input guardrail)."""
         r = self.client.moderations.create(model=self.MODERATION_MODEL, input=text).results[0]
-        cats = r.categories.model_dump(by_alias=True)
-        return {"flagged": bool(r.flagged), "categories": sorted(k for k, v in cats.items() if v)}
+        cats = r.categories.model_dump(by_alias=True) if getattr(r, "categories", None) is not None else {}
+        # `flagged` is passed through as sent: anything but a boolean is inconclusive (guardrails.moderate).
+        return {"flagged": getattr(r, "flagged", None), "categories": sorted(k for k, v in cats.items() if v)}
 
 
 # ---------------------------------------------------------------- one run
@@ -940,6 +941,15 @@ def fetch_live(plan: live.RequestPlan, tools: Tools, trace: list[dict]) -> tuple
     return evidence, ""
 
 
+def model_message(question: str, prior_question: str = "", prior_clarification: str = "") -> str:
+    """The user text every model call in a run receives (and so the text moderation must check):
+    the question, or for a reply to a clarification the whole exchange."""
+    if not prior_question:
+        return question
+    return (f"Original question: {prior_question}\nAssistant asked: {prior_clarification}\n"
+            f"Researcher's reply: {question}")
+
+
 def run_question(question: str, ds: data.Dataset, model: CappedModel | None = None,
                  prior_question: str = "", prior_clarification: str = "",
                  tools: Tools | None = None, max_tool_calls: int = 6) -> dict:
@@ -951,12 +961,8 @@ def run_question(question: str, ds: data.Dataset, model: CappedModel | None = No
     clarifying question, whose wording mentions the alternatives).
     """
     trace: list[dict] = []
-    if prior_question:
-        full_q = (f"Original question: {prior_question}\nAssistant asked: {prior_clarification}\n"
-                  f"Researcher's reply: {question}")
-        combined = f"{prior_question} {question}"
-    else:
-        full_q = combined = question
+    full_q = model_message(question, prior_question, prior_clarification)
+    combined = f"{prior_question} {question}" if prior_question else question
     conflicts: list[str] = []
 
     # 1. interpret

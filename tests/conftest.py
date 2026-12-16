@@ -83,11 +83,14 @@ class FakeModel:
         self.moderation, self.moderated = moderation, []
 
     def moderate(self, text):
-        """Not flagged unless the test says so; an Exception instance is raised (the check is down)."""
+        """Not flagged unless the test says so: a dict is returned, an Exception instance is raised
+        (the check is down), and a callable is called with the text."""
         self.moderated.append(text)
         if isinstance(self.moderation, Exception):
             raise self.moderation
-        return self.moderation or {"flagged": False, "categories": []}
+        if callable(self.moderation):
+            return self.moderation(text)
+        return self.moderation if self.moderation is not None else {"flagged": False, "categories": []}
 
     def complete(self, messages, tools=None, response_format=None):
         self.requests.append({"messages": messages, "tools": tools, "response_format": response_format})

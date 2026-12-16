@@ -76,18 +76,41 @@ MODERATION_REFUSAL = ("This question was declined by the content check (OpenAI m
 WITHHELD = "[withheld: declined by the content check]"
 
 
-def moderate(client, text: str) -> dict:
-    """{"step": "guardrail", ...} with flagged true/false, or an error if the check could not run."""
+def moderate(make_client, text: str) -> tuple[dict, object | None]:
+    """Create the model client and check `text` (exactly what the model would receive).
+
+    Returns (trace step, client). The step has flagged true/false only for an explicit boolean;
+    a client that cannot be created, a failed request or an inconclusive result (flagged missing,
+    null or not a boolean) gives {"error": ...} and no client, so the caller answers offline.
+    """
     step = {"step": "guardrail", "check": "moderation", "by": "OpenAI moderation"}
     try:
+        client = make_client()
         result = client.moderate(text)
-        return {**step, "flagged": bool(result["flagged"]), "categories": sorted(result.get("categories", []))}
-    except Exception as e:  # noqa: BLE001  network or provider failure: the caller answers offline instead
-        return {**step, "error": type(e).__name__}
+        flagged = result.get("flagged") if isinstance(result, dict) else None
+        if not isinstance(flagged, bool):
+            return {**step, "error": "inconclusive result"}, None
+        return {**step, "flagged": flagged, "categories": sorted(result.get("categories") or [])}, client
+    except Exception as e:  # noqa: BLE001  setup, network or provider failure: the caller answers offline
+        return {**step, "error": type(e).__name__}, None
 
 
 def refused(check: str, reason: str, user: str) -> None:
     log.info("refused check=%s user=%s reason=%s", check, user, reason)
+
+
+def configure_logging(level: int = logging.INFO) -> None:
+    """Make refusals visible under the README's plain `uvicorn ... --factory` start, which configures
+    only uvicorn's own loggers. Adds one stderr handler to the "app" logger (once) and sets INFO
+    unless a level was already chosen; records still propagate, so tests and hosts can capture them."""
+    app_log = logging.getLogger("app")
+    if not any(getattr(h, "_app_guardrails", False) for h in app_log.handlers):
+        handler = logging.StreamHandler()
+        handler._app_guardrails = True
+        handler.setFormatter(logging.Formatter("%(levelname)s:     %(name)s %(message)s"))
+        app_log.addHandler(handler)
+    if app_log.level == logging.NOTSET:
+        app_log.setLevel(level)
 
 
 # ---------------------------------------------------------------- sign-in and invite attempts

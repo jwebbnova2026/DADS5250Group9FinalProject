@@ -177,6 +177,7 @@ def create_app(settings: Settings | None = None, dataset: data.Dataset | None = 
     settings.govtools_replay names a folder of recorded responses: the MCP server and the direct fallback
     both replay it, and a missing folder stops startup rather than switching to the network."""
     settings = settings or Settings.from_env()
+    guardrails.configure_logging()  # refusals are logged at INFO under the plain uvicorn start
     ds = dataset or data.default_dataset()
     replay = replay_folder(settings) if settings.live_sources else None
     replay_transport = RecordedTransport(replay) if replay is not None and transport is None else None
@@ -200,7 +201,8 @@ def create_app(settings: Settings | None = None, dataset: data.Dataset | None = 
     # allow_private_network lets a page served from https://*.lovable.app call this API on
     # localhost in Chrome (Private Network Access preflight). Auth is a bearer token, not cookies.
     app.add_middleware(CORSMiddleware, allow_origins=settings.allowed_origins, allow_methods=["*"],
-                       allow_headers=["*"], allow_private_network=True)
+                       allow_headers=["*"], allow_private_network=True,
+                       expose_headers=["Retry-After"])  # so the browser lets Lovable read a 429's wait
 
     def current_user(authorization: str = Header(default="")) -> dict:
         token = authorization.removeprefix("Bearer ").strip()
@@ -312,16 +314,20 @@ def create_app(settings: Settings | None = None, dataset: data.Dataset | None = 
             mode, note = "offline", "No OPENAI_API_KEY is set on the backend, so the free offline interpreter answered."
         elif not user["invited"]:
             mode, note = "offline", "This account has not redeemed an invite, so the free offline interpreter answered."
+        elif store.model_runs_today() >= settings.model_runs_per_day:  # checked before anything goes to OpenAI
+            mode, note = "offline", (f"The project's daily limit of {settings.model_runs_per_day} model runs is used up, "
+                                     "so the free offline interpreter answered.")
         else:
-            # Input guardrail 3: moderation, before the model sees the text or a model run is spent.
-            client = model_factory(settings)
-            step = guardrails.moderate(client, body.question)
+            # Input guardrail 3: moderation of exactly the text the model would receive (for a reply to a
+            # clarification, the whole exchange), before the model sees it or a model run is spent.
+            step, client = guardrails.moderate(lambda: model_factory(settings),
+                                               assistant.model_message(body.question, prior_q, prior_c))
             steps.append(step)
             if step.get("flagged"):
                 return refuse("moderation", guardrails.MODERATION_REFUSAL, steps, guardrails.WITHHELD,
                               "offline", "Declined by the content check before any model call.")
             if "error" in step:
-                mode, note = "offline", "The content check was unavailable, so the free offline interpreter answered."
+                mode, note = "offline", "The content check was unavailable or inconclusive, so the free offline interpreter answered."
             elif not store.take_model_run(settings.model_runs_per_day):
                 mode, note = "offline", (f"The project's daily limit of {settings.model_runs_per_day} model runs is used up, "
                                          "so the free offline interpreter answered.")

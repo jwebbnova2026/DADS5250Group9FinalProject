@@ -47,7 +47,7 @@ uvicorn app.main:create_app --factory --port 8000
 
 On macOS or Linux, use `source .venv/bin/activate` and `cp .env.example .env` for those two steps.
 
-`python -m pytest` runs 281 offline tests in a few seconds. If you set up the venv before the MCP server was added, run `python -m pip install -r requirements.txt` again first (it adds `mcp==2.3.0`). Tests never call the network or the model: USAspending answers are replayed from `tests/fixtures/usaspending`. Live checks are marked `live` and skipped.
+`python -m pytest` runs 298 offline tests in a few seconds. If you set up the venv before the MCP server was added, run `python -m pip install -r requirements.txt` again first (it adds `mcp==2.3.0`). Tests never call the network or the model: USAspending answers are replayed from `tests/fixtures/usaspending`. Live checks are marked `live` and skipped.
 
 ## Try it
 
@@ -76,7 +76,7 @@ python -m pytest -m live -s
 python scripts/compare_modes.py --model
 ```
 
-`-m live` makes one paid model run and re-runs the USAspending check, which rewrites `data/verification.json`. `compare_modes.py --model` makes 10 paid runs, one per question.
+`-m live` makes one paid model run and one free moderation check, and re-runs the USAspending check, which rewrites `data/verification.json`. `compare_modes.py --model` makes 10 paid runs, one per question.
 
 ## Refreshing the data
 
