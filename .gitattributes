@@ -1,3 +1,5 @@
 # The extract is hashed (SHA-256) to tie it to its verification record.
 # Keep its bytes exactly as written: no line-ending conversion on any OS.
 data/*.csv -text
+# Recorded API responses are hashed in docs/API_FOR_LOVABLE.md: keep their bytes exact.
+tests/fixtures/** -text

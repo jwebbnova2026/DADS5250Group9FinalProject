@@ -108,6 +108,224 @@ Authorization: Bearer 6q9w...Uff8
 }
 ```
 
+## Live reports (IN PROGRESS: draft for Adam to review)
+
+This section describes the next version, from `docs/expansion_plan.md` sections 3–6. **Built so far (build step 1):** `report_kind`, saved live reports, `GET /api/reports/{id}` for both kinds, and the citation detail route. Examples 1 and 3 are checked against the code by `tests/test_live_reports.py`, so Adam can build the screens against them. **Not built yet:** `POST /api/ask` does not produce live reports until build step 3, which adds the USAspending tools. Until then every answer is an extract report, as described above. **Adam: please check the field names and the screen behaviour below before we implement it.**
+
+### What changes for the frontend
+
+- **Every report gets `report_kind`.** It is `"extract"` (today's reports) or `"live"` (figures fetched from the USAspending API for this question). A saved report **without** `report_kind` is an old extract report: treat it as `"extract"`.
+- **Extract reports are unchanged.** `years`, `chart`, `citations[].id` (a number), `source`, `source_current` and the year-detail route all work exactly as described above.
+- **Live reports have no `years`, `source`, `source_current` or year-detail route.** Never show the "the data file changed" notice for a live report. Its evidence is saved with the report, so it does not depend on the local file.
+- **Live reports add `observations`.** There is one observation per figure, each with its own `citation_id` (a string such as `"C1"`). The answer's markers (`[C1]`, `[C2]`) match `citations[].citation_id`.
+- **Chart bars carry `observation_id`.** When a bar is clicked, find the observation with that ID, then the citation with that observation's `citation_id`, and call its `detail_path`. **Never look up a live citation by year:** two bars can have the same year.
+- **The badge comes from `observations[].check.status`.** "Verified" stays reserved for extract reports.
+
+| `check.status` | Show |
+|---|---|
+| `matched` | "cross-checked" with `check.note`, for example: matches the dated extract |
+| `not_checked` | "live, not cross-checked" |
+| `incomplete` | "cross-check incomplete" with `check.note` |
+| `mismatch` | The figure is withheld: its `amount` is `null`. **The whole report comes back as `status: "unsupported"`**, with `unsupported_reason` saying which check failed, `answer`, `chart` and `comparison` set to `null`, and no figure in any text. Show the reason. The observations and their citations stay available, so a "show the failed check" link can open the citation detail. |
+
+| Screen | Call | Live-report behaviour |
+|---|---|---|
+| Ask | `POST /api/ask` (unchanged request) | Branch on `report_kind`, then on `status` as today. |
+| Open old report | `GET /api/reports/{report_id}` | Returns the saved report exactly as it was first returned. `source_current` is only present when `report_kind` is `"extract"`. |
+| Open a citation | `GET /api/reports/{report_id}/citations/{citation_id}` → citation detail | New. Path is in `citations[].detail_path`. Shows the saved request, its retrieval time and the result rows used. Reads only saved data, never the network. |
+| Errors | as today | 404 for another account's report or an unknown citation. Live reports never return 409. |
+
+### Observation fields
+
+| Field | Meaning |
+|---|---|
+| `observation_id` | `"O1"`, `"O2"`, … unique within the report |
+| `scope` | What the figure measures: `program` (`assistance_listings`, `name`), `agency` (or `null`), `measure` (`"obligations"`), `period` (`fiscal_year`, `quarter`, `month`; `null` when not used), `geography` (`basis`: `"recipient_location"`, `"place_of_performance"` or `"national"`; `states`: postal codes), `other_filters` |
+| `scope_label` | The same scope as one line of text. Show it as the bar's tooltip and in the citation list. |
+| `amount`, `amount_display` | Exact string and display string, as today. `null` when withheld. |
+| `source_label` | Short source line for small text |
+| `citation_id` | The citation that produced this figure |
+| `check` | `status` (table above), `compared_with`, `note` |
+
+### Example 1: ask (live, two states compared in one year)
+
+The figures below come from real USAspending responses recorded on 2026-12-16 03:28 UTC, using the request bodies shown in example 3. They equal the dated extract's recipient-state totals: California 21 transactions, Texas 6. Report IDs and tokens are illustrative. Live figures can change when USAspending revises records.
+
+```http
+POST /api/ask
+Authorization: Bearer 6q9w...Uff8
+{"question": "Compare DWSRF obligations to recipients in California and Texas in FY2023."}
+
+200
+{
+  "report_id": "a41d7e0c93b25f18",
+  "report_kind": "live",
+  "question": "Compare DWSRF obligations to recipients in California and Texas in FY2023.",
+  "combined_question": "Compare DWSRF obligations to recipients in California and Texas in FY2023.",
+  "follows_up": null,
+  "status": "answered",
+  "answer": "Federal obligations for the Drinking Water State Revolving Fund (DWSRF), Assistance Listing 66.468, to recipients in California were $313,116,922.00 in FY2023 [C1]. To recipients in Texas they were $477,261,000.00 in FY2023 [C2]. In FY2023, obligations to recipients in Texas were higher than to recipients in California by $164,144,078.00.",
+  "clarification_question": null,
+  "unsupported_reason": null,
+  "mode": "model",
+  "mode_note": "Answered with gpt-5.4-mini, capped at 4 calls.",
+  "request_plan": {
+    "operation": "compare_places",
+    "required_scopes": [
+      {"program": {"assistance_listings": ["66.468"], "name": "Drinking Water State Revolving Fund (DWSRF)"}, "agency": null,
+       "measure": "obligations", "period": {"fiscal_year": 2023, "quarter": null, "month": null},
+       "geography": {"basis": "recipient_location", "states": ["CA"]}, "other_filters": []},
+      {"program": {"assistance_listings": ["66.468"], "name": "Drinking Water State Revolving Fund (DWSRF)"}, "agency": null,
+       "measure": "obligations", "period": {"fiscal_year": 2023, "quarter": null, "month": null},
+       "geography": {"basis": "recipient_location", "states": ["TX"]}, "other_filters": []}
+    ]
+  },
+  "observations": [
+    {
+      "observation_id": "O1",
+      "scope": {
+        "program": {"assistance_listings": ["66.468"], "name": "Drinking Water State Revolving Fund (DWSRF)"},
+        "agency": null,
+        "measure": "obligations",
+        "period": {"fiscal_year": 2023, "quarter": null, "month": null},
+        "geography": {"basis": "recipient_location", "states": ["CA"]},
+        "other_filters": []
+      },
+      "scope_label": "DWSRF (66.468) obligations, recipients located in California, FY2023",
+      "amount": "313116922.00",
+      "amount_display": "$313,116,922.00",
+      "source_label": "USAspending.gov API, spending over time, retrieved 2026-12-16",
+      "citation_id": "C1",
+      "check": {"status": "matched",
+                "compared_with": "dated DWSRF extract (retrieved 2026-12-15, SHA-256 a120c9ff…), recipient state CA, FY2023",
+                "note": "Matches the dated extract's 21 California transactions to the cent."}
+    },
+    {
+      "observation_id": "O2",
+      "scope": {
+        "program": {"assistance_listings": ["66.468"], "name": "Drinking Water State Revolving Fund (DWSRF)"},
+        "agency": null,
+        "measure": "obligations",
+        "period": {"fiscal_year": 2023, "quarter": null, "month": null},
+        "geography": {"basis": "recipient_location", "states": ["TX"]},
+        "other_filters": []
+      },
+      "scope_label": "DWSRF (66.468) obligations, recipients located in Texas, FY2023",
+      "amount": "477261000.00",
+      "amount_display": "$477,261,000.00",
+      "source_label": "USAspending.gov API, spending over time, retrieved 2026-12-16",
+      "citation_id": "C2",
+      "check": {"status": "matched",
+                "compared_with": "dated DWSRF extract (retrieved 2026-12-15, SHA-256 a120c9ff…), recipient state TX, FY2023",
+                "note": "Matches the dated extract's 6 Texas transactions to the cent."}
+    }
+  ],
+  "comparison": {
+    "type": "between_places",
+    "from": "O1",
+    "to": "O2",
+    "direction": "higher",
+    "difference": "164144078.00",
+    "difference_display": "$164,144,078.00"
+  },
+  "chart": {
+    "type": "bar",
+    "x_label": "Recipient state (FY2023)",
+    "y_label": "Obligations (USD)",
+    "bars": [
+      {"label": "California", "observation_id": "O1", "value": 313116922.0, "amount": "313116922.00", "check_status": "matched"},
+      {"label": "Texas", "observation_id": "O2", "value": 477261000.0, "amount": "477261000.00", "check_status": "matched"}
+    ]
+  },
+  "citations": [
+    {"citation_id": "C1",
+     "text": "USAspending.gov API, POST /api/v2/search/spending_over_time/, Assistance Listing 66.468, recipients located in CA, action dates 2022-10-01 to 2023-09-30, transaction level, retrieved 2026-12-16 03:28 UTC.",
+     "detail_path": "/api/reports/a41d7e0c93b25f18/citations/C1"},
+    {"citation_id": "C2",
+     "text": "USAspending.gov API, POST /api/v2/search/spending_over_time/, Assistance Listing 66.468, recipients located in TX, action dates 2022-10-01 to 2023-09-30, transaction level, retrieved 2026-12-16 03:28 UTC.",
+     "detail_path": "/api/reports/a41d7e0c93b25f18/citations/C2"}
+  ],
+  "trace": [
+    {"step": "interpret", "by": "model", "...": "..."},
+    {"step": "check_plan", "by": "code", "added_from_question": [], "conflicts": []},
+    {"step": "decide", "by": "code", "status": "answered", "cells": ["CA FY2023", "TX FY2023"]},
+    {"step": "tool_call", "by": "model", "tool": "get_obligations", "citation_id": "C1"},
+    {"step": "tool_call", "by": "model", "tool": "get_obligations", "citation_id": "C2"},
+    {"step": "select", "by": "code", "observations": ["O1", "O2"], "each_cell_once": true},
+    {"step": "write", "by": "code", "template": "between_places"}
+  ],
+  "model_calls": 2,
+  "tool_calls": 2,
+  "max_tool_calls": 6
+}
+```
+
+Notes for Adam:
+- The two bars are separate requests, one per state. A question for "California and Texas **combined**" returns one observation with `"states": ["CA", "TX"]` ($790,377,922.00 on the same date) and one bar. It never appears as a third bar beside the two states.
+- `request_plan` records what was asked before anything was fetched: the operation (`values`, `compare_places`, `compare_years` or `combined`) and one scope per required figure. Each scope has exactly one period. It is for the "How this answer was produced" panel. The frontend does not need to read it.
+- `comparison.direction` is `"higher"`, `"lower"` or `"equal"` between places, and `"rose"`, `"fell"` or `"unchanged"` between years. The answer sentence already says it, so the field is only for styling. Over time, `comparison` also has `percent_change`. It is `null` when the starting amount is zero or negative, because no percentage is meaningful then.
+- `clarification_question`, when present, is now written by the backend from a fixed template. Show it exactly as today.
+
+### Example 2: reopen the same report
+
+```http
+GET /api/reports/a41d7e0c93b25f18
+Authorization: Bearer 6q9w...Uff8
+
+200
+```
+
+The body is the saved report from example 1, unchanged, field for field: same `report_kind`, `answer`, `observations`, `comparison`, `chart`, `citations` and `trace`. It has no `source_current` field, because that applies only to extract reports. Replacing the local data file does not change a live report. Another account gets `404 {"detail": "No such report for this account."}`.
+
+### Example 3: open citation C1
+
+```http
+GET /api/reports/a41d7e0c93b25f18/citations/C1
+Authorization: Bearer 6q9w...Uff8
+
+200
+{
+  "report_id": "a41d7e0c93b25f18",
+  "citation_id": "C1",
+  "observation_ids": ["O1"],
+  "endpoint": "https://api.usaspending.gov/api/v2/search/spending_over_time/",
+  "method": "POST",
+  "request_body": {
+    "group": "fiscal_year",
+    "filters": {
+      "program_numbers": ["66.468"],
+      "time_period": [{"start_date": "2022-10-01", "end_date": "2023-09-30"}],
+      "recipient_locations": [{"country": "USA", "state": "CA"}]
+    }
+  },
+  "retrieved_at_utc": "2026-12-16T03:28:05Z",
+  "response_sha256": "15507ca749e82e8f2f63aa3ec6353d4a3a9b7ea1271b812959bded5cb832b688",
+  "spending_level": "transactions",
+  "result_rows_used": [
+    {"time_period": {"fiscal_year": "2023"}, "aggregated_amount": "313116922.00", "Grant_Obligations": "313116922.00"}
+  ],
+  "observations": [
+    {"observation_id": "O1", "scope_label": "DWSRF (66.468) obligations, recipients located in California, FY2023",
+     "amount": "313116922.00", "amount_display": "$313,116,922.00"}
+  ],
+  "check": {"status": "matched",
+            "compared_with": "dated DWSRF extract (retrieved 2026-12-15, SHA-256 a120c9ff…), recipient state CA, FY2023",
+            "note": "Matches the dated extract's 21 California transactions to the cent."},
+  "reproduce": "POST request_body to endpoint. USAspending revises past records, so a new request may return a different amount.",
+  "response_messages": [
+    "For searches, time period start and end dates are currently limited to an earliest date of 2007-10-01. …",
+    "The 'subawards' field will be deprecated in the future. …",
+    "You may see additional month, quarter and year results when searching for Awards or Subawards. …"
+  ]
+}
+```
+
+Show: `scope_label`, the `amount_display`, the check badge and note, `retrieved_at_utc`, and the `request_body` as formatted JSON under a "How to reproduce" heading. Citation C2 is the same, with `"state": "TX"`, $477,261,000.00 and `response_sha256` `4083af2537877a768d117fa1e0a55b865272f6f9b9f842bdcef6ec78f01cc2f7`.
+
+**Backend notes, not for the frontend:**
+- USAspending returns amounts as JSON numbers (`313116922.0`). The backend parses them with `parse_float=Decimal` and stores exact strings. The full raw response is saved in the `evidence` table, and `response_sha256` is the hash of those saved bytes.
+- `response_messages` are USAspending's general notices, copied as returned and shortened here.
+
 ## Connecting Lovable to the laptop
 
 The browser makes the calls, so a Lovable page open **on the demo laptop** can reach `http://localhost:8000`. The backend answers Chrome's local-network preflight (`Access-Control-Allow-Private-Network: true`) and allows any origin by default (`ALLOWED_ORIGINS=*` in `.env`; set it to the Lovable URLs if you prefer). Chrome may ask the first time to allow the site to access devices on the local network: click **Allow**.

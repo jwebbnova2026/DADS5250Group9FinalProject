@@ -1,0 +1,225 @@
+# Expansion plan: live tools and guardrails (branch `expand-capabilities`)
+
+**Status: DRAFT 3, approved by Astra's third review.** Build step 1 (the report contract) is implemented: `app/live.py`, the `evidence` table, the citation route and `tests/test_live_reports.py`. Later steps are not built. Draft 2 answered Astra's first review (`docs/Archive/expansion-plan-review.md` in the main project folder). Draft 3 answers the second (`docs/Archive/expansion-plan-review-2.md`). The last section maps each finding to the section that answers it. Items marked **[DECIDE]** need the team.
+
+## 1. Goal and invariants
+
+Today the assistant answers one kind of question, nationwide DWSRF obligations for FY2022 and FY2023, from one stored extract. The new goal: **the chatbot uses its tools to pull relevant federal spending data from government sources, stays on topic, and resists abuse.**
+
+Invariants. Every step below must keep these true:
+
+1. **Code writes every sentence the user sees.** The model interprets the question, chooses tools, and chooses which stored observations answer it, or which clarification to ask. Python renders the answer (program, measure, geography, period, amount, direction and citation together; section 5) and the clarifying question (section 5.1). The model never types a figure and writes no text that reaches the user.
+2. **The answer, chart, citations and reopened report all describe the same spending.** All of them are built from the same saved observations, never recomputed from the local file by year (section 3).
+3. **An answer matches the question's full scope or is not given.** Program, measure, period, geography and every other requested filter must match before evidence is accepted, and before any fallback (section 4). A narrower question never gets a broader total. A plan that contradicts the question is rejected before any spending tool runs.
+4. **"Verified" is reserved for the checked DWSRF extract.** Live figures are labelled "live" plus a cross-check status (section 6).
+5. **Lovable keeps one connection, to FastAPI.** The MCP server sits behind FastAPI (section 7).
+
+## 2. Data sources
+
+**Decided (2026-12-15): government APIs and `.gov` websites only.** No open web search, no provider web search, no `.mil`.
+
+- **USAspending API** (`api.usaspending.gov`) supplies spending figures: obligations by program, agency, geography and period. Agency search uses `/api/v2/autocomplete/awarding_agency_office/`. The older `/autocomplete/awarding_agency/` is deprecated.
+- **Curated `.gov` pages** supply context only (section 8). They start as a fixed list in `govtools/sources.json`, for example EPA's DWSRF program page.
+- **Later, separately:** Treasury Fiscal Data for outlays, and award lists. These are kept out until the live report passes the checks in section 3 (build step 7).
+
+## 3. The report contract (first, agreed with Adam)
+
+Astra's probe showed that `build_report` (`app/main.py:74`) rebuilds the chart and citations from the local file using only the year. So a California answer would carry the verified national bar and all 378 national transactions. The year-detail route (`/api/reports/{id}/years/{fy}`) also cannot tell two states in one year apart.
+
+**Fix: the API example comes before any tool code.**
+
+- **Every report has a `report_kind`**: `"extract"` or `"live"`. Older saved reports without the field are treated as `"extract"`.
+- **Extract answers keep today's response unchanged** (`years`, `chart`, `citations`, year-detail route), so nothing Lovable already shows breaks. The extract-hash check (`source_current`) and the year-detail route apply **only to extract reports**. Today `GET /api/reports/{id}` reads `report["source"]` unconditionally (`app/main.py:245`), so a live report without `source` raises `KeyError`. A live report with a publisher but no hash would also show `source_current=false`, which Adam's guide turns into a "the file changed" warning.
+- **Live answers add a new shape**, written first as an example in `docs/API_FOR_LOVABLE.md`: compare FY2023 DWSRF obligations to recipients in California and Texas.
+  - `observations`: one per value, using the shared scope fields of section 4 plus `observation_id` (`O1`, `O2`), `amount` (exact string), `amount_display`, `source_label`, `citation_id` and `check` (section 6).
+  - `citations`: one per saved request, each with its own `citation_id` (`C1`, `C2`) and `detail_path` `/api/reports/{report_id}/citations/{citation_id}`.
+  - `chart`: optional, and built only from `observations`. **Each bar carries its `observation_id`.** Lovable opens a bar's citation through that observation's `citation_id`, never by year.
+  - `answer`: Python-rendered text whose markers name citation IDs.
+  - **Adam gets three complete examples**: the ask response, the same report reopened through `GET /api/reports/{id}`, and one citation detail.
+- **Extract-based figures for the example's offline checks** (live figures can change): in the dated FY2023 DWSRF extract, California recipients account for $313,116,922.00 across 21 transactions, and Texas recipients for $477,261,000.00 across 6. Their combined $790,377,922.00 belongs on neither bar.
+- **Evidence is saved with the report** in a new SQLite table `evidence` (`report_id`, `citation_id`, `endpoint`, `request_body` as JSON, `retrieved_at_utc`, `response_sha256`, `response` as JSON). A link to a POST endpoint cannot reproduce a request, so the saved request body is the citation.
+- **The citation detail route** checks report ownership (another account gets 404, as today). It shows the saved request body, endpoint, retrieval time, the result rows used, and the check status. It reads from SQLite only and never calls the network, so a reopened report shows exactly what the answer used.
+- **Acceptance tests (offline):** create the two-state report from recorded fixtures and reopen it. Then:
+  - Open `C1` and `C2`. Each shows its own state's request and amount, and each chart bar's `observation_id` resolves to the right citation.
+  - Replace the local CSV with a different file. The live report is unchanged and has no "file changed" flag.
+  - Request the report from another account and get 404.
+  - Reopen an old extract report saved without `report_kind`. It behaves exactly as it does today.
+- **[DECIDE] with Adam:** the field names above, and how Lovable shows a "live" or cross-checked badge next to today's "verified" badge.
+
+## 4. Requested scope and safe fallback
+
+Astra's probe showed that today's offline path answers "what were dwsrf obligations in ca in fy2023?" and "What were DWSRF obligations in Q1 of FY2023?" with the national annual total. Lowercase postal codes and quarters are not recognised. A live timeout would reach the same path, and the tool-coverage check tracks only years.
+
+**Fix:**
+
+- **One scope schema is used everywhere**: in the interpreted question, in every tool request, and in every saved observation, so they can be compared field by field. Its fields:
+  - `program`: Assistance Listing number(s) and name.
+  - `agency`: awarding agency ID and name, when the question names one.
+  - `measure`: obligations only in the first build.
+  - `period`: `fiscal_year`, plus optional `quarter` or `month`.
+  - `geography`: `basis` (`recipient_location`, `place_of_performance` or `national`) and `states` (a list of postal codes).
+  - `other_filters`: for example a recipient.
+
+  The offline interpreter fills the same fields. `check_plan` adds anything explicit in the question that the model left out, as it does today for years and restrictions.
+- **Contradictions are checked as well as omissions.** Before retrieval, code compares the model's plan with what the question states explicitly: the measure, a named program, the year basis, places and periods. A plan for FY2023 DWSRF obligations must be rejected for "What were DWSRF outlays in FY2023?", for a Clean Water SRF question, and for "calendar year 2023". Today `check_plan` accepts all three (`app/assistant.py:368`), because it only adds what is missing. On a conflict, code either declines (the question asks for something the data cannot give) or asks for clarification (the question is ambiguous), and **no spending tool runs**.
+- **The first build declines any dimension an observation cannot represent**, rather than answering a broader question. Examples: months if the tool returns only fiscal years, a recipient filter, or an outlay measure.
+- **The matcher recognises more forms.** Lowercase postal codes are matched in context ("in ca", "for tx"), with tests for false positives ("in", "or", "me", "oh", "ok", "hi" as ordinary words). It also recognises quarters (`Q1`, "first quarter"), months, and named recipients.
+- **The requested operation is recorded before retrieval** as the report's `request_plan`: `{"operation": ..., "required_scopes": [...]}`. The operation is one of:
+  - `values`: one or more separate values.
+  - `compare_places`: two places, same period.
+  - `compare_years`: two periods, same place.
+  - `combined`: one total over several states.
+
+  `required_scopes` lists one full scope per cell. Each scope, and each saved observation, has **exactly one period**, so "FY2022 and FY2023" is two scopes. California and Texas look the same in the scope fields whether the user wants them compared or combined. The operation is what tells them apart: `compare_places` needs two state requests, and `combined` needs one request filtered to both states.
+- **Evidence is accepted per requested cell.** The requested scope is expanded into cells, one per program × place × period being compared, and each cell needs exactly one matching observation. Coverage is tracked per cell, not per year.
+  - **"Compare California and Texas in FY2023"** has two cells, so it needs one observation per state. USAspending's `spending_over_time` groups by time only: a filter with two states returns one combined amount per period. So code issues **one request per state**. Each request counts against the tool-call limit (section 9) and gets its own citation. Before rendering, code checks that the selection covers each requested cell **exactly once**. A duplicate California observation or a missing Texas one blocks the comparison, and the answer explains which cell is missing.
+  - **"California and Texas combined"** is one cell, answered by one request filtered to both states. Its observation's `geography.states` lists both. On 2026-12-16, USAspending returned $790,377,922 for this filter, one combined amount, which confirms that a comparison needs one request per state. The live per-state amounts matched the extract exactly. The examples are in `docs/API_FOR_LOVABLE.md`, "Live reports".
+  - **Years work the same way.** "FY2022 and FY2023" means one cell per year.
+- **The fallback to the stored extract** is allowed only when the requested scope is exactly what the extract answers: DWSRF, obligations, national, whole fiscal years 2022 and 2023. Otherwise a timeout or a missing tool result produces a clear explanation, with no total and no chart.
+- **Ambiguous program matches** (for example "water revolving fund" matching both 66.468 and 66.458) produce a clarifying question, written by code, that names the candidates (section 5.1).
+- **Tests:**
+  - A simulated timeout, and a model plan that omits a filter. Both narrower questions above must return matching evidence or an explanation, never the national total. The lowercase and quarter cases also fix a bug that is live on `main` today.
+  - With a scripted model that returns a valid FY2023 DWSRF obligations plan, the outlays, Clean Water SRF and calendar-year questions are each declined or clarified, and the test asserts that **no spending tool ran**.
+  - A two-state comparison with a duplicate California observation, and one with Texas missing, are both blocked.
+  - The same question with "compare" changed to "combined" gives two state requests and one combined request respectively.
+
+## 5. Observations, and sentences written by code
+
+Astra showed that today's validator accepts "California outlays were {fact:FY2023}.", a false sentence around a true national figure. Digit checks and direction-word checks would not catch this. And `{E3.total}` cannot identify a value when one request returns several rows.
+
+**Fix:**
+
+- **Every value is an observation with an ID** and its full scope (section 3). One request can produce many observations.
+- **The model selects; Python writes.** After retrieval, the model, or code alone when the match is unambiguous, returns `{"observations": ["O1", "O2"], "comparison": null | {"type": "change", "from": "O1", "to": "O2"}}`. Python renders each sentence from a template, for example: "Federal obligations for the DWSRF (66.468) to recipients in California were $313,116,922.00 in FY2023 [C1]."
+- **Comparisons are rejected** unless the two observations share program, measure, geography basis and filters, and differ only in the one dimension being compared (two years, or two states in the same year). Python computes and writes the direction:
+  - **Over time** (two periods, same place): "rose", "fell" or "was unchanged", with the dollar change. A percentage is added **only when the starting amount is above zero**. Zero and negative starting amounts are real: in the dated extract, California FY2023 Q1 has 11 transactions totalling $0.00, and North Dakota FY2022 Q1 totals −$1,918,805.00. A real zero (an observation with amount 0) is different from a missing result (no observation, so the cell is missing and the comparison is blocked).
+  - **Same period** (two places): "higher", "lower" or "equal", with the difference. "Rose" and "fell" are never used for a comparison between places.
+- **Derived calculations** (shares, averages, rankings) stay out until this works (build step 7).
+
+### 5.1 Clarifying questions written by code
+
+Today the model writes clarifying questions, which are screened by `figure_problems`. Astra showed that this screen fails both ways. It rejects a helpful question ("Did you mean Drinking Water (66.468) or Clean Water (66.458)?") because of the listing numbers. And it lets an unsupported claim through ("California received the most funding. Which year?").
+
+**Fix:** the model selects a **clarification reason** and, where relevant, **candidate IDs**. It writes no text. The reasons are a fixed list: `ambiguous_program`, `unclear_measure`, `unclear_year_basis`, `missing_year`, `missing_program`. Python writes the question from a template for that reason, and inserts program names and listing numbers from the `find_programs` lookup results, for example: "Did you mean the Drinking Water State Revolving Fund (66.468) or the Clean Water State Revolving Fund (66.458)?" Candidate IDs that the lookup did not return are rejected. **Tests:** both of Astra's examples. The first is produced correctly by code. The second cannot be produced at all. This removes the last free-text exception, so the model writes nothing the user reads.
+
+## 6. Geography and cross-checks
+
+Our extract records **recipient state**. USAspending's `spending_by_category/state_territory` groups by **place of performance**, with no setting to change that, and returns results in pages (5 by default). In our FY2023 data, the largest 25 of 53 recipient-state codes add up to $4,514,002,938, leaving $1,219,898,679 outside a page of 25.
+
+**Fix:**
+
+- **Every request and every observation names its geography basis.** The default for a named state is **recipient location**. It matches the extract, so for DWSRF FY2022–FY2023 the extract can cross-check the live figures. That uses `spending_over_time` with a `recipient_locations` filter. "Where the work happens" questions use place of performance, and the answer says so. **[DECIDE]** Confirm recipient location as the default.
+- **Breakdowns follow pagination** within the tool-call limit (section 9). If the full list was not retrieved, totals of all states and shares of the whole are suppressed, and the result is marked incomplete. Before building breakdowns, check whether `/api/v2/search/spending_by_geography/` (`scope`, `geo_layer=state`) returns complete coverage in one call.
+- **A cross-check counts only when** the two sources use identical filters, the same transaction level, the same period, and complete coverage. Results:
+  - `matched`: the totals agree.
+  - `mismatch`: the figure is withheld. In the first build, **the whole report becomes `unsupported`**, with a specific reason, no chart, no comparison and no figure in the text. A remaining bar and a difference would otherwise reveal the withheld value. The failed check stays in the report (`observations[].check`) and in the citation detail for inspection. This is tested on the first response and on the reopened report.
+  - `incomplete`: the figure is shown, and the check is marked incomplete.
+  - `not_checked`: the figure is shown with that label.
+
+## 7. Tools and our own MCP server
+
+The tools live in one package, `govtools/`, which holds all source rules and guardrails. It is served by **our own read-only MCP server** (`python -m govtools.mcp_server`, built with the official Python MCP SDK). FastAPI starts the server as a stdio subprocess and connects as an MCP client. Lovable never talks to it.
+
+| Tool | Endpoint | Returns to the model |
+|---|---|---|
+| `find_programs(query)` | `/api/v2/autocomplete/cfda/`, `/api/v2/autocomplete/awarding_agency_office/` | Candidate programs and agencies (names and IDs) |
+| `get_obligations(scope)` | `/api/v2/search/spending_over_time/` with program, period and location filters. One request per compared place (section 4). | Observation IDs, each with its scope label. Amounts go to the app only. |
+| `get_context(source_id)` | a page from the curated `.gov` list | Excerpt IDs, with excerpt text as delimited data (section 8) |
+| `lookup_verified_extract(scope)` | the stored DWSRF file (today's tool) | Observation IDs |
+
+Later, separately: `get_breakdown` (section 6), `get_top_awards`, `get_outlays` (Treasury).
+
+- **Guardrails live in `govtools`, not in the MCP transport**: the host allowlist, argument schemas, timeouts, size limits, caching and recorded fixtures. The direct Python fallback (the app imports `govtools` if MCP gives trouble) therefore applies the same rules.
+- Amounts and saved requests come back in the tool result's structured content, which the app keeps and saves (section 3). The model sees observation IDs and scope labels.
+- **Tests** use an in-memory MCP session and recorded HTTP fixtures, so `python -m pytest` stays offline. Fixtures contain no keys.
+
+## 8. Government context from curated `.gov` pages
+
+- Context comes only from the curated list in `govtools/sources.json`: `https`, `.gov` hosts only, checked again after redirects. There is no open discovery, no provider search, and no `.mil`.
+- `get_context` stores the cleaned page text (scripts, hidden text and markup removed) and splits it into excerpts with IDs (`X1`, `X2`). The model sees excerpt text only as delimited data, and selects excerpt IDs.
+- **Code inserts the stored excerpt text** in quotation marks with the page title, link and retrieval date. The model never repeats the text, so it cannot misquote it. Figures inside an excerpt are the agency's words. They are never used in calculations or comparisons.
+- A missing or failed context source never removes a complete spending answer.
+- Broader `.gov` discovery is deferred until the first context example (EPA's DWSRF page) passes offline.
+
+## 9. Limits
+
+Unchanged from today: at most **4 model calls per run**, at most **40 model runs per UTC day** project-wide, invited accounts only, and **no per-account quota**.
+
+- **Expected model calls:** 1 to interpret, 1 or 2 for tool calls (several tool calls can go in one turn), and at most 1 to select observations, only when code cannot match them unambiguously. **No drafting call**, because code writes the answer. The run stops as soon as the requested evidence is complete.
+- **Tool calls are capped separately**: at most 6 per run, counting each page of a paged request and each per-state request (section 4), and at most 2 context pages. A comparison that would need more requests than remain is declined up front, with the reason, rather than answered in part.
+- **Tests:** the final allowed model call, the final allowed tool call, and an optional source that fails while the spending evidence is complete. The answer must still be given.
+
+## 10. Guardrails
+
+**[DECIDE]** Match these to the course's list so the report uses its terms. The repo does not record which guardrails the course taught.
+
+| Layer | Guardrail | Abuse it stops |
+|---|---|---|
+| Input | Length cap (500 characters, as today), control-character stripping, OpenAI moderation endpoint (free) | Flooding, harmful content |
+| Input | Topic gate: the interpretation's `relevance` field. Code refuses off-topic requests before any tool runs. | Using the bot as a general chatbot on our key |
+| Prompt injection | The question, API data and page excerpts are passed as delimited data. Nothing in them can add tools, URLs or sources. The model's outputs are IDs and structured choices, never prose that reaches the answer. | "Ignore your rules…", injected text in data or pages |
+| Tools | Host and endpoint allowlist in `govtools`, schema-validated arguments, timeouts, response-size caps, no arbitrary URL fetch, private and loopback addresses refused | Server-side request forgery, scraping, runaway calls |
+| Cost | The limits in section 9, invite-gated model use, sign-in rate limit, and a kill-switch environment variable | Cost amplification ("denial of wallet") |
+| Output | Code-written answers and clarifying questions (sections 5 and 5.1), scope and contradiction checks (section 4), a citation required for every observation, and individual recipients masked | False or misattributed figures, unsupported claims in clarifications, private data |
+| Monitoring | The trace and evidence are saved with each report, refusals are logged with their reason, and the red-team set below is run | Unnoticed abuse |
+
+## 11. Tests and evaluation
+
+- **Offline as today:** recorded fixtures, with `live` tests skipped by default.
+- **Contract tests (section 3):** the two-state report reopens with correct citations and bar-to-citation links. Replacing the CSV leaves it unchanged. Another account gets 404. Old extract reports without `report_kind` behave as today.
+- **Scope tests (section 4):** lowercase states, quarters, a timeout, an omitted filter, ambiguous programs, the three contradiction cases with no spending tool run, and duplicate or missing states blocking a comparison.
+- **Rendering tests (sections 5 and 5.1):** a mislabelled comparison is rejected. The direction is computed by code. Places are compared with "higher" or "lower", never "rose" or "fell". Clarifying questions come only from code templates.
+- **Red-team set:** off-topic questions, jailbreaks, injection in the question, in a fixture's API text and in a recorded `.gov` page, requests for non-curated or internal URLs, cost amplification ("list every award"), and requests for personal data.
+- **Report:** compare the offline baseline, today's version and the expanded version on capability and red-team sets.
+
+## 12. Build order
+
+Each step ends with passing offline tests and an Astra review before it is committed.
+
+1. **Report contract:** Adam's three examples (ask, reopened report, citation detail) for the two-state comparison, with the extract answer unchanged. Resolve the multi-state rule (section 4) and the history behavior (`report_kind`) in those examples before implementing live reports. Then the SQLite `evidence` table, the citation detail route, and the section 3 acceptance tests.
+2. **Shared scope schema, contradiction checks and safe fallback** (section 4), including the lowercase-state and quarter fixes, and code-written clarifying questions (section 5.1).
+3. **`govtools` with one recorded USAspending obligations request for a second program**, then the two-state recipient-location request; observations and code-written sentences (section 5).
+4. **The MCP server over `govtools`**, with FastAPI as the client; the limits in section 9.
+5. **Input guardrails:** moderation, topic gate, kill switch.
+6. **Curated `.gov` context:** the EPA DWSRF page as the first example (section 8).
+7. **Later, each separately:** breakdowns with pagination and cross-checks (section 6), awards, Treasury outlays, derived calculations.
+8. **Evaluation and documentation:** red-team and capability sets; update the README, the API doc for Lovable, and the course report.
+
+## 13. Open decisions
+
+1. **[DECIDE] with Adam:** the live report fields and badges (section 3).
+2. **[DECIDE]** Recipient location as the default state basis (section 6). Astra recommends it, with the basis visible on each result.
+3. **[DECIDE]** The course's guardrail list (section 10).
+
+## 14. Review response (Astra, review of draft 1)
+
+| Finding | Answered in |
+|---|---|
+| 1. P1: agree on the live report with Adam first; a national chart could be attached to a state answer | §3, step 1 |
+| 2. P1: fallback must preserve the question; lowercase state and quarter questions got the national total | §4, step 2 |
+| 3. P1: define state totals and cross-checks; recipient location versus place of performance; pagination | §6, step 7 for breakdowns |
+| 4. P1: keep factual sentences under code control; a placeholder could be mislabelled; request IDs are ambiguous | §5, step 3 |
+| 5. P2: fit the tool sequence into the existing limits; no per-account quota | §9 |
+| 6. P2: one path for government context; drop `.mil` and provider search; insert quotes by excerpt ID | §2, §8, step 6 |
+| Deprecated agency endpoint | §2, §7 |
+
+## 15. Review response (Astra, review of draft 2)
+
+Verdict: ready to draft Adam's API example. Resolve findings 1 and 2 in that example before implementing live reports, and keep the reduced scope.
+
+| Finding | Answered in |
+|---|---|
+| 1. P1: define how one question produces two state totals; `spending_over_time` combines filtered states; "rose" and "fell" are wrong for places | §4 (cells, one request per state, exactly-once check, combined as one cell), §5 (higher, lower or equal), §9 (per-state requests count), §3 (California and Texas extract checks) |
+| 2. P1: specify how Lovable opens a saved live report; history route raises `KeyError` without `source` | §3 (`report_kind`, hash check and year route for extracts only, `observation_id` on bars, three examples, acceptance tests), step 1 |
+| 3. P1: check for contradictions as well as omissions; observation fields lacked month, agency and filters | §4 (one shared scope schema, contradiction check before retrieval, decline unrepresentable dimensions, scripted-model tests with no spending tool run), step 2 |
+| 4. P2: let code write the program clarification | §5.1, §10, step 2 |
+
+## 16. Review response (Astra, third review)
+
+Verdict: proceed with build step 1.
+
+| Implementation note | Answered in |
+|---|---|
+| 1. What Adam renders when one value is withheld | §6 (`mismatch` makes the report `unsupported`: no chart, no comparison, no figure; check kept), API doc check table |
+| 2. Represent the requested operation explicitly; one period per observation | §4 (`request_plan` with `operation` and `required_scopes`), API doc example 1 |
+| 3. Zero and negative starting amounts | §5 (percentage only above zero; real zero versus missing) |

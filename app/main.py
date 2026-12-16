@@ -6,7 +6,6 @@ Interactive docs: http://localhost:8000/docs
 
 from __future__ import annotations
 
-import json
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -18,7 +17,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from . import assistant, data
+from . import assistant, data, live
 from .store import Store
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -85,6 +84,7 @@ def build_report(question: str, result: dict, ds: data.Dataset, mode: str, mode_
         })
     src = ds.source
     return {
+        "report_kind": "extract",
         "question": question,
         "combined_question": result.get("combined_question", question),
         "follows_up": None,
@@ -111,6 +111,11 @@ def build_report(question: str, result: dict, ds: data.Dataset, mode: str, mode_
         "evidence_by": result.get("evidence_by"),  # "model" = the model's own tool calls retrieved every year
         "tool_fallback": result.get("tool_fallback", False),
     }
+
+
+def is_extract(report: dict) -> bool:
+    """Reports saved before report_kind existed are extract reports."""
+    return report.get("report_kind", "extract") == "extract"
 
 
 def source_info(ds: data.Dataset) -> dict:
@@ -227,10 +232,7 @@ def create_app(settings: Settings | None = None, dataset: data.Dataset | None = 
         report = build_report(body.question.strip(), result, ds, mode, note)
         report["follows_up"] = body.follow_up_to
         report["source_current"] = True
-        rid = store.save_report(user["username"], report)
-        for c in report["citations"]:
-            c["detail_path"] = c["detail_path"].replace("{report_id}", rid)
-        store.db.execute("UPDATE reports SET body=? WHERE id=?", (json.dumps(report), rid))
+        store.save_report(user["username"], report)
         return report
 
     @app.get("/api/reports")
@@ -242,7 +244,8 @@ def create_app(settings: Settings | None = None, dataset: data.Dataset | None = 
         report = store.get_report(report_id, user["username"])
         if not report:
             raise HTTPException(404, "No such report for this account.")
-        report["source_current"] = report["source"].get("extract_sha256") == ds.extract_sha256
+        if is_extract(report):  # only extract reports depend on the local file
+            report["source_current"] = report["source"].get("extract_sha256") == ds.extract_sha256
         return report
 
     @app.get("/api/reports/{report_id}/years/{fiscal_year}")
@@ -251,6 +254,8 @@ def create_app(settings: Settings | None = None, dataset: data.Dataset | None = 
         report = store.get_report(report_id, user["username"])
         if not report:
             raise HTTPException(404, "No such report for this account.")
+        if not is_extract(report):
+            raise HTTPException(404, "Live reports have no year detail; open citations[].detail_path instead.")
         if report["source"].get("extract_sha256") != ds.extract_sha256:
             # The rows behind an old answer are only those of the extract it was computed from.
             raise HTTPException(409, "Source extract changed since this report was created, so its transactions "
@@ -271,6 +276,17 @@ def create_app(settings: Settings | None = None, dataset: data.Dataset | None = 
             "problems": s["problems"], "source": source_info(ds),
             "rows": rows,
         }
+
+    @app.get("/api/reports/{report_id}/citations/{citation_id}")
+    def citation_detail(report_id: str, citation_id: str, user: dict = Depends(current_user)):
+        """The saved request behind one live citation. Reads SQLite only, never the network."""
+        report = store.get_report(report_id, user["username"])
+        if not report:
+            raise HTTPException(404, "No such report for this account.")
+        evidence = None if is_extract(report) else store.get_evidence(report_id, user["username"], citation_id)
+        if not evidence:
+            raise HTTPException(404, f"Citation {citation_id} is not part of this report.")
+        return live.citation_detail(report, evidence)
 
     app.state.store, app.state.settings = store, settings
     return app

@@ -47,7 +47,7 @@ uvicorn app.main:create_app --factory --port 8000
 
 On macOS or Linux, use `source .venv/bin/activate` and `cp .env.example .env` for those two steps.
 
-`python -m pytest` runs 72 offline tests in a few seconds. Tests never call the network or the model; live checks are marked `live` and skipped.
+`python -m pytest` runs 87 offline tests in a few seconds. Tests never call the network or the model; live checks are marked `live` and skipped.
 
 ## Try it
 
@@ -86,12 +86,13 @@ python scripts/compare_modes.py --model
 app/data.py        load the extract; fiscal-year, duplicate and verification rules; every total
 app/assistant.py   interpret -> decide -> tools -> validate -> render (the three AI techniques)
 app/prompts.py     the two prompts the model sees
-app/store.py       SQLite: accounts, sessions, private reports, daily model-run counter
+app/store.py       SQLite: accounts, sessions, private reports, saved evidence, daily model-run counter
+app/live.py        live reports: request plan, evidence matching, cross-check, code-written text (in progress)
 app/main.py        FastAPI endpoints
 app/static/        backend test page (not the product UI)
 data/              dated extract, source.json, verification.json, candidate_topics.json
 scripts/           fetch_extract, verify_totals, compare_modes
-tests/             offline tests (+ test_live.py, skipped by default)
+tests/             offline tests (+ test_live.py, skipped by default); tests/fixtures/ holds recorded API responses
 docs/              API handoff for Lovable, course report draft, demo outline
 ```
 
