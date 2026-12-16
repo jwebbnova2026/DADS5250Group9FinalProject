@@ -47,7 +47,7 @@ uvicorn app.main:create_app --factory --port 8000
 
 On macOS or Linux, use `source .venv/bin/activate` and `cp .env.example .env` for those two steps.
 
-`python -m pytest` runs 256 offline tests in a few seconds. If you set up the venv before the MCP server was added, run `python -m pip install -r requirements.txt` again first (it adds `mcp==2.3.0`). Tests never call the network or the model: USAspending answers are replayed from `tests/fixtures/usaspending`. Live checks are marked `live` and skipped.
+`python -m pytest` runs 258 offline tests in a few seconds. If you set up the venv before the MCP server was added, run `python -m pip install -r requirements.txt` again first (it adds `mcp==2.3.0`). Tests never call the network or the model: USAspending answers are replayed from `tests/fixtures/usaspending`. Live checks are marked `live` and skipped.
 
 ## Try it
 

@@ -310,7 +310,8 @@ def citation_detail(report: dict, evidence: dict) -> dict:
         "observation_ids": [o["observation_id"] for o in obs],
         "endpoint": evidence["endpoint"], "method": evidence["method"], "request_body": evidence["request_body"],
         "retrieved_at_utc": evidence["retrieved_at_utc"], "response_sha256": evidence["response_sha256"],
-        "replayed": bool(cite.get("replayed", False)),
+        # None: saved before the flag existed, so whether it was a recording is unknown (never guessed as False).
+        "replayed": cite.get("replayed"),
         "spending_level": response.get("spending_level"), "result_rows_used": rows,
         "observations": [{"observation_id": o["observation_id"], "scope_label": o["scope_label"],
                           "amount": o["amount"], "amount_display": o["amount_display"]} for o in obs],

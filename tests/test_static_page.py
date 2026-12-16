@@ -126,3 +126,29 @@ def test_a_live_report_has_no_recording_label(make_client):
     assert rep["status"] == "answered" and rep["replayed"] is False
     out = render(c, h, rep)
     assert "ecorded USAspending response" not in out["answer_html"] + "".join(k["detail_html"] for k in out["clicks"])
+
+
+def older_saved_report(c):
+    """A live report saved before the `replayed` flag existed (the flag is absent everywhere)."""
+    from tests.test_live_reports import two_state_report
+    report, evidence = two_state_report()
+    report.pop("replayed")
+    for cite in report["citations"]:
+        cite.pop("replayed")
+    rid = c.app.state.store.save_report("researcher_a", report, evidence)
+    return c.get(f"/api/reports/{rid}", headers=login(c)).json()
+
+
+def test_an_older_report_keeps_its_unknown_flag_and_neutral_wording(make_client):
+    """Step 4 review 3: a missing flag stays unknown (null in the detail), never reads as a fresh retrieval."""
+    c = make_client()
+    h = login(c)
+    rep = older_saved_report(c)
+    assert "replayed" not in rep and all("replayed" not in x for x in rep["citations"])
+    detail = c.get(f"/api/reports/{rep['report_id']}/citations/C1", headers=h).json()
+    assert detail["replayed"] is None
+    out = render(c, h, rep)
+    texts = [out["answer_html"]] + [k["detail_html"] for k in out["clicks"]]
+    assert "Saved USAspending response" in out["answer_html"]
+    assert all("saved USAspending response" in t for t in texts[1:]) and len(texts) == 5
+    assert not any("ecorded USAspending response" in t for t in texts)

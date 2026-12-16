@@ -363,3 +363,10 @@ def test_malformed_amounts_are_refused_and_real_zero_or_negative_kept():
     for ok, shown in (("0", "0.00"), ("-5.25", "-5.25")):
         report, _ = build_live_report("x", plan, [(s, synthetic(s, "C1", ok))], ds)
         assert report["observations"][0]["amount"] == shown
+
+
+def test_the_guide_badge_does_not_say_live_for_a_recording():
+    """Step 4 review 3: `check.status` names the cross-check only; `replayed` alone says recording or not."""
+    text = (ROOT / "docs" / "API_FOR_LOVABLE.md").read_text(encoding="utf-8")
+    assert '| `not_checked` | "Not cross-checked" |' in text and "live, not cross-checked" not in text
+    assert '"Saved USAspending response"' in text and "`replayed: null`" in text

@@ -79,7 +79,8 @@ function show(r) {
   const live = r.report_kind === "live", cites = r.citations || [], bars = (r.chart && r.chart.bars) || [];
   // Live and answered: one line per figure, with its cross-check. An unsupported report shows only its reason and
   // the citation links: a withheld comparison must not print the figure that remains (raw evidence stays in the detail).
-  if (live && r.replayed) h += `<p class="note"><b>Recorded USAspending response</b>: replayed from a saved recording, not retrieved for this question.</p>`;
+  if (live && r.replayed === true) h += `<p class="note"><b>Recorded USAspending response</b>: replayed from a saved recording, not retrieved for this question.</p>`;
+  else if (live && r.replayed !== false) h += `<p class="note"><b>Saved USAspending response</b>: saved before recordings were labelled, so it may be a recording.</p>`;
   if (live && r.status === "answered" && (r.observations || []).length) {
     h += "<ul>" + r.observations.map(o => `<li>${esc(o.scope_label)}: <b>${esc(o.amount_display ?? "withheld")}</b>
       [${esc(o.citation_id)}] · <span class="${o.check.status === "mismatch" ? "bad" : "ok"}">${esc(o.check.status.replace("_", " "))}</span>
@@ -122,7 +123,7 @@ async function openCitation(cid) {
   try { d = await api(c.detail_path); }
   catch (e) { $("detail").innerHTML = `<p class="bad">Cannot open ${esc(cid)}: ${esc(e.message)}</p>`; return; }
   const checks = Array.isArray(d.check) ? d.check : [d.check];
-  let h = `<h2>${esc(d.citation_id)}: saved USAspending request${d.replayed ? " (recorded USAspending response)" : ""}</h2>
+  let h = `<h2>${esc(d.citation_id)}: saved USAspending request${d.replayed === true ? " (recorded USAspending response)" : d.replayed === false ? "" : " (saved USAspending response)"}</h2>
     <p>${esc(d.method)} ${esc(d.endpoint)}<br>Retrieved ${esc(d.retrieved_at_utc)} · response SHA-256 ${esc(d.response_sha256)} · ${esc(d.spending_level)} level</p>
     <ul>${d.observations.map(o => `<li>${esc(o.scope_label)}: <b>${esc(o.amount_display ?? "withheld")}</b></li>`).join("")}</ul>
     ${checks.map(k => `<p><span class="${k.status === "mismatch" ? "bad" : "ok"}">${esc(k.status.replace("_", " "))}</span>: ${esc(k.note)}${k.compared_with ? " Compared with " + esc(k.compared_with) + "." : ""}</p>`).join("")}
