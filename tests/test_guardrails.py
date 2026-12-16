@@ -12,7 +12,7 @@ from app import guardrails
 from app.assistant import OpenAIClient
 from app.guardrails import AttemptLimiter, clean_question, on_topic
 from scripts.compare_modes import QUESTIONS
-from tests.conftest import login
+from tests.conftest import GOOD_TEXT, final, interp, login, tool_call
 from tests.test_api import MODEL_RUN
 
 REF_Q = "How much did the federal government obligate for the Drinking Water State Revolving Fund in FY2022 and FY2023?"
@@ -240,11 +240,20 @@ def test_a_reply_is_moderated_together_with_the_question_it_answers(make_client)
 
 
 def test_a_clean_reply_sends_the_moderated_exchange_to_the_model(make_client):
-    seen = []
-    c, h = invited(make_client, moderation=flags("nothing matches this", seen), scripts=[MODEL_RUN])
+    """Control for the test above: the clean exchange is answered, and the model got exactly the moderated text."""
+    seen, sent = [], []
+
+    def interpret(messages):
+        sent.append(messages)
+        return interp(fiscal_years=[2022])
+    c, h = invited(make_client, moderation=flags("nothing matches this", seen),
+                   scripts=[[interpret, tool_call(years=(2022,)), final(GOOD_TEXT)]])
     first = ask(c, h, "How much did we spend on drinking water in 2022?", use_model=False).json()
     rep = ask(c, h, "Obligations, fiscal year 2022", follow_up_to=first["report_id"]).json()
-    assert rep["mode"] == "model" and len(seen) == 1 and "Original question:" in seen[0]
+    assert rep["mode"] == "model" and rep["status"] == "answered"
+    assert [y["fiscal_year"] for y in rep["years"]] == [2022]
+    user_text = next(m["content"] for m in sent[0] if m["role"] == "user")
+    assert seen == [user_text] and user_text.startswith("Original question:")
 
 
 @pytest.mark.parametrize("runs_per_day,used", [(0, 0), (1, 1)])

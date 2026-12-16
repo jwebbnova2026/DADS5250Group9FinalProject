@@ -165,4 +165,3 @@ class Store:
                 (owner,)).fetchall()
             return [{"report_id": r["id"], "created_at": r["created_at"], "question": r["question"], "status": r["status"]}
                     for r in rows]
-
