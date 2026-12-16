@@ -87,9 +87,10 @@ class FakeModel:
 
 
 def interp(**overrides) -> dict:
-    base = {"status": "answerable", "topic": "dwsrf", "other_topic_name": "", "candidate_listings": [],
+    base = {"status": "answerable", "topic": "dwsrf", "candidate_listings": [],
             "measure": "obligations", "fiscal_years": [2022, 2023], "year_basis": "fiscal", "states": [],
-            "quarters": [], "months": [], "operation": "values", "unsupported_filters": [],
+            "geography_basis": "unspecified", "quarters": [], "months": [], "operation": "values",
+            "unsupported_filters": [],
             "clarification_reason": "none"}
     base.update(overrides)
     return {"content": json.dumps(base), "tool_calls": []}

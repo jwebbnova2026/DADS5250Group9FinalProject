@@ -150,3 +150,41 @@ def test_a_model_timeout_falls_back_without_broadening_the_question(make_client)
     assert rep["mode"] == "offline" and "TimeoutError" in rep["mode_note"]
     assert rep["status"] == "unsupported" and rep["answer"] is None and rep["chart"]["bars"] == []
     assert "$" not in rep["unsupported_reason"]
+
+
+import pytest  # noqa: E402
+
+
+@pytest.mark.parametrize("q", ["WHAT WERE DWSRF OBLIGATIONS IN CA IN FY2023?",
+                               "In ca what were DWSRF obligations for FY2023?",
+                               "DWSRF obligations in wa in FY2023?"])
+def test_timeouts_never_turn_a_state_question_into_a_national_answer(make_client, q):
+    """Astra step 2 review, finding 1."""
+    def timeout(_messages):
+        raise TimeoutError("simulated model timeout")
+
+    c = make_client(scripts=[[timeout]])
+    h = login(c)
+    c.post("/api/invite", headers=h, json={"code": "test-invite"})
+    rep = ask(c, h, q=q)
+    assert rep["mode"] == "offline" and rep["status"] == "unsupported"
+    assert rep["answer"] is None and rep["chart"]["bars"] == [] and "$" not in rep["unsupported_reason"]
+    assert not [t for t in rep["trace"] if t["step"] == "tool_call"]
+
+
+def test_the_national_question_in_capitals_is_still_answered(make_client):
+    c = make_client(key="")
+    rep = ask(c, login(c), q="WHAT WERE DWSRF OBLIGATIONS IN FY2023?")
+    assert rep["status"] == "answered" and "$5,733,901,617.00 in FY2023" in rep["answer"]
+
+
+def test_a_model_claim_never_reaches_the_refusal_or_trace(make_client):
+    """Astra step 2 review, finding 3: the model's filter list is closed codes only."""
+    claim = "California received the most funding at $9,999."
+    c = make_client(scripts=[[interp(fiscal_years=[2023], unsupported_filters=[claim])]])
+    h = login(c)
+    c.post("/api/invite", headers=h, json={"code": "test-invite"})
+    rep = ask(c, h, q="DWSRF obligations in FY2023 by county?")
+    assert rep["status"] == "unsupported" and "breakdown: county" in rep["unsupported_reason"]
+    body = str(rep)
+    assert claim not in body and "9,999" not in body

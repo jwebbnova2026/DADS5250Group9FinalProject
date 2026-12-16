@@ -1,6 +1,6 @@
 # Expansion plan: live tools and guardrails (branch `expand-capabilities`)
 
-**Status: DRAFT 3, approved by Astra's third review.** Build step 1 (the report contract: `app/live.py`, the `evidence` table, the citation route) is committed (`351b445`) and approved in Astra's re-review. Build step 2 (shared scope, contradiction checks, code-written clarifications, in `app/assistant.py` and `app/prompts.py`) is implemented. Later steps are not built. Draft 2 answered Astra's first review (`docs/Archive/expansion-plan-review.md` in the main project folder). Draft 3 answers the second (`docs/Archive/expansion-plan-review-2.md`). The last section maps each finding to the section that answers it. Items marked **[DECIDE]** need the team.
+**Status: DRAFT 3, approved by Astra's third review.** Build step 1 (the report contract: `app/live.py`, the `evidence` table, the citation route) is committed (`351b445`) and approved in Astra's re-review. Build step 2 (shared scope, contradiction checks, code-written clarifications, in `app/assistant.py` and `app/prompts.py`) is committed (`55d86bb`), and the fixes from Astra's step 2 review follow it. Later steps are not built. Draft 2 answered Astra's first review (`docs/Archive/expansion-plan-review.md` in the main project folder). Draft 3 answers the second (`docs/Archive/expansion-plan-review-2.md`). The last section maps each finding to the section that answers it. Items marked **[DECIDE]** need the team.
 
 ## 1. Goal and invariants
 
@@ -232,3 +232,12 @@ Verdict: proceed to step 2. Both follow-ups are done in step 2.
 |---|---|
 | 1. Validate state codes before matching (lowercase, unknown, duplicate, `VI`) | `live.Geography` upper-cases codes and refuses unknown or repeated ones. A combined total needs two distinct codes. `VI`, `AS` and `MP` were added to the names. |
 | 2. Reject malformed amounts (Astra placed this in step 3; it was small, so it is done now) | `live.evidence_problem` refuses non-numeric, boolean and NaN amounts and malformed results. Zero and signed amounts stay valid. |
+
+## 18. Review response (Astra, step 2 review)
+
+| Finding | Fix |
+|---|---|
+| 1. A timeout could turn an all-caps or oddly phrased state question into a national answer | `find_places` reads place phrases case-insensitively, including lists ("in ca and tx"). Two-letter codes that are also words ("in me") count as places only when the rest looks like a place phrase, and then the question is clarified (`ambiguous_place`). It is never answered nationally. Tests cover the three examples offline and after a timeout, with no tool call, plus the ordinary-word cases and the national question in capitals. |
+| 2. The model could pick the wrong program despite an explicit listing | `resolve_programs` reads listing numbers, the full SRF names, DWSRF and CWSRF before the model's choice is accepted. A "water revolving fund" plan for DWSRF becomes a clarification. A reply of `66.458` is declined, and `66.468` is answered. Only the last case retrieves. |
+| 3. Model-written claims could appear in the refusal | Every interpretation field is now a closed code or a number: states, candidate listings and filter codes are enumerations, `other_topic_name` is gone, and extra keys are refused. Refusal text comes from `FILTERS`. A schema rejection reports field paths and error types only. The API test checks the refusal and the whole response for the scripted claim. |
+| 4. The shared plan dropped restrictions | `requested_plan` raises `ScopeNotPreserved` for another program, outlays, calendar years, quarters, months, other filters or an ambiguous place. The interpretation carries `geography_basis`, so "work performed in California" keeps place of performance. "To recipients in" is a place, not a `by_recipient` breakdown. Adam's example yields exactly two recipient-state scopes and no filter. |
