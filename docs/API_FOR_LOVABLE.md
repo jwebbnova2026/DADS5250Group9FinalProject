@@ -444,9 +444,9 @@ A fall from $40,000,000.00 to $10,000,000.00 gives `"percent_change": "-75.0"` a
 - USAspending returns amounts as JSON numbers (`313116922.0`). The backend parses them with `parse_float=Decimal` and stores exact strings. The full raw response is saved in the `evidence` table, and `response_sha256` is the hash of those saved bytes.
 - `response_messages` are USAspending's general notices, copied as returned and shortened here.
 
-## Explanations (branch `grounded-explanations`, for review)
+## Explanations
 
-A researcher can ask **why** figures are what they are ("Why were DWSRF obligations to recipients in Texas higher than California in FY2023?") or ask for them **in plain English**. The report then carries an optional **`explanation`** object next to the usual answer. The figures, chart and citations are exactly as before. Design: `docs/expansion_plan.md` sections 32 to 38.
+A researcher can ask **why** figures are what they are ("Why were DWSRF obligations to recipients in Texas higher than California in FY2023?") or ask for them **in plain English**. The report then carries an optional **`explanation`** object next to the usual answer. The figures, chart and citations are exactly as before. Design: `docs/expansion_plan.md` section 8.
 
 **Which reports have it.** Only answered reports for a "why" or "explain" request. Lookups, clarifications, refusals and every report saved before this change have no `explanation` field. Treat a missing field and `null` the same way: show nothing.
 

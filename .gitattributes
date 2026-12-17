@@ -3,3 +3,5 @@
 data/*.csv -text
 # Recorded API responses are hashed in docs/API_FOR_LOVABLE.md: keep their bytes exact.
 tests/fixtures/** -text
+# Recorded EPA pages are saved byte for byte, trailing whitespace included.
+tests/fixtures/usaspending/ctx_*.response.html -whitespace
