@@ -1,6 +1,7 @@
 """Live answers through /api/ask (expansion plan build step 3). Offline: recorded USAspending responses."""
 
 import json
+import re
 
 import pytest
 
@@ -304,6 +305,7 @@ def test_the_lovable_example_trace_is_what_a_model_run_records(make_client):
     ours = [dict(x, interpretation="...") if "interpretation" in x else x for x in rep["trace"]]
     assert ours == doc["trace"] and rep["model_calls"] == doc["model_calls"] == 1
     assert rep["mode"] == doc["mode"] == "model"
+    assert set(rep) == set(doc)  # the example shows every field the API returns, and no other
 
 
 # ---------------------------------------------------------------- Astra step 3 re-review
@@ -362,3 +364,118 @@ def test_a_failed_cross_check_shows_no_remaining_figure(make_client):
     assert rep["status"] == "unsupported" and rep["chart"] is None and rep["comparison"] is None
     assert [o["check"]["status"] for o in rep["observations"]] == ["matched", "mismatch"]
     assert no_figures(rep["unsupported_reason"])
+
+
+# ---------------------------------------------------------------- guide review (2026-12-17)
+
+def guide_text() -> str:
+    from tests.test_live_reports import ROOT
+    return " ".join((ROOT / "docs" / "API_FOR_LOVABLE.md").read_text(encoding="utf-8").split())
+
+
+def test_the_extract_example_shows_every_field_the_api_returns(live_client):
+    from tests.test_live_reports import ROOT
+    c, h = live_client
+    rep = ask(c, h, "How much did the federal government obligate for the Drinking Water State Revolving Fund in "
+              "FY2022 and FY2023?", use_model=False)
+    text = (ROOT / "docs" / "API_FOR_LOVABLE.md").read_text(encoding="utf-8")
+    section = text.split("## One working example: an extract report")[1].split("\n## ")[0]
+    block = next(b for b in re.findall(r"```http\n(.*?)```", section, re.S) if b.startswith("POST /api/ask"))
+    doc = json.loads(block[block.index("\n200\n{") + 5:])
+    assert rep["report_kind"] == doc["report_kind"] == "extract"
+    assert set(rep) == set(doc)
+    assert rep["answer"] == doc["answer"] and rep["chart"] == doc["chart"]
+
+
+def test_every_report_has_the_fields_the_guide_lists(make_client, live_client):
+    c, h = live_client
+    guide = guide_text()
+    listed = re.findall(r"`(\w+)`", guide.split("Fields every new report from `POST /api/ask` has:")[1].split(". ")[0])
+    assert "report_kind" in listed and "chart" in listed and len(listed) == 16
+    failing = make_client(live=True, transport=FailsOn("TX"))
+    fh = login(failing)
+    reports = [ask(c, h, "How much did the federal government obligate for the Drinking Water State Revolving Fund "
+                   "in FY2022 and FY2023?", use_model=False),     # extract, answered
+               ask(c, h, "How much did we spend on drinking water in 2022?", use_model=False),  # needs clarification
+               ask(c, h, "Write me a poem"),                       # topic gate
+               ask(c, h, ADAM_Q, use_model=False),                 # live, answered
+               ask(failing, fh, ADAM_Q, use_model=False)]          # live, a request failed
+    assert [r["report_kind"] for r in reports] == ["extract", "extract", "extract", "live", "live"]
+    for r in reports:
+        assert set(listed) <= set(r), set(listed) - set(r)
+    # The chart rule: draw only a non-null chart with bars.
+    assert [bool(r["chart"] and r["chart"]["bars"]) for r in reports] == [True, False, False, True, False]
+    assert reports[1]["chart"] == {"type": "bar", "x_label": "Fiscal year", "y_label": "Obligations (USD)", "bars": []}
+    assert reports[4]["chart"] is None
+    # Astra guide review, finding 4: evidence_by is null when nothing was retrieved, absent in live reports.
+    assert [r.get("evidence_by", "absent") for r in reports] == ["code", None, None, "absent", "absent"]
+    assert reports[3]["model_calls"] == 0 and reports[3]["trace"][0]["by"] == "code"  # same question as example 1
+    assert "`null` when nothing was retrieved" in guide
+    assert ("With `use_model: false`, or whenever the offline interpreter answers, the same question has "
+            "`model_calls: 0`") in guide
+
+
+def test_the_guide_points_the_topic_card_at_live_sources_and_has_no_build_labels(live_client):
+    c, _ = live_client
+    topic = c.get("/api/topic").json()
+    guide = guide_text()
+    for key in ("programs", "first_fiscal_year", "last_fiscal_year", "enabled"):
+        assert key in topic["live_sources"]
+        assert f"`live_sources.{key}`" in guide or f"`{key}`" in guide
+    assert set(topic) == {"name", "reference_question", "source", "live_sources", "guardrails"}
+    assert '`GET /api/topic` → `{"name","reference_question","source":{...},"live_sources":{...},"guardrails":{...}}`' in guide
+    assert "Branch on `report_kind` first." in guide
+    assert "Draw a chart only when `chart` is non-null and `chart.bars` is non-empty." in guide
+    for stale in ("branch `expand-capabilities`", "build step", "5–20 s"):
+        assert stale not in guide, stale
+
+
+def test_the_topic_card_never_calls_the_extract_verified(make_client, make_dataset, tmp_path):
+    """Astra guide review, finding 1: the check can be missing or for another file; the card says "Local extract"."""
+    from app import data
+    guide = guide_text()
+    assert "**\"Local extract\"**" in guide and "verified totals" not in guide and "verified extract" not in guide
+    from tests.conftest import row
+    datasets = {"missing check": data.load_dataset(data.EXTRACT, data.SOURCE, tmp_path / "no-check.json"),
+                "check for another file": make_dataset([row("K1", "2022-03-01", "10.00"), row("K2", "2023-03-01", "20.00")])}
+    for why, ds in datasets.items():
+        c = make_client(dataset=ds)
+        h = login(c)
+        topic = c.get("/api/topic").json()
+        assert topic["source"]["fiscal_years"] and topic["source"]["retrieved_at_utc"], why
+        rep = ask(c, h, "What were DWSRF obligations nationwide in FY2022 and FY2023?", use_model=False)
+        assert rep["status"] == "answered" and [y["verified"] for y in rep["years"]] == [False, False], why
+    c = make_client()
+    rep = ask(c, login(c), "What were DWSRF obligations nationwide in FY2022 and FY2023?", use_model=False)
+    assert [y["verified"] for y in rep["years"]] == [True, True]  # the real check: per-year "Verified" applies
+
+
+def test_in_replay_the_card_offers_only_recorded_questions(live_client):
+    """Astra guide review, finding 2: with recorded responses, the offered questions answer and others decline."""
+    c, h = live_client
+    guide = guide_text()
+    row = guide.split("| `enabled: true`, `replay: true` |")[1].split("|")[0]
+    offered = re.findall(r'"([^"]+\?|[^"]+\.)"', row)
+    assert len(offered) == 2 and "**recorded responses only**" in row
+    for q in offered:
+        rep = ask(c, h, q, use_model=False)
+        assert rep["report_kind"] == "live" and rep["status"] == "answered", q
+    assert ask(c, h, "DWSRF obligations in New York in FY2023?", use_model=False)["status"] == "unsupported"
+    assert "| `enabled: true`, `replay: false` |" in guide and "| `enabled: false` |" in guide
+
+
+def test_the_guide_reads_a_missing_report_kind_as_extract(make_client):
+    """Astra guide review, finding 3: the fallback is given at the first branching instruction."""
+    guide = guide_text()
+    first = guide.split("**Branch on `report_kind` first.**")[1].split("Fields every")[0]
+    assert '`report.report_kind ?? "extract"`' in first
+    c = make_client()
+    h = login(c)
+    rep = ask(c, h, "How much did the federal government obligate for the Drinking Water State Revolving Fund in "
+              "FY2022 and FY2023?", use_model=False)
+    store = c.app.state.store
+    body = store.get_report(rep["report_id"], "researcher_a")
+    body.pop("report_kind")
+    store.db.execute("UPDATE reports SET body=? WHERE id=?", (json.dumps(body), rep["report_id"]))
+    old = c.get(f"/api/reports/{rep['report_id']}", headers=h).json()
+    assert "report_kind" not in old and old.get("report_kind", "extract") == "extract" and old["years"]

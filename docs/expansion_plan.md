@@ -474,7 +474,7 @@ Removing each fix fails at least one test.
 
 ## 32. Change: grounded explanations (2026-12-16, approved by John)
 
-Brief: `docs/claude-explanations-brief.md` in the main project folder. Branch `grounded-explanations`, from `origin/main` at `549d6bb`. Built for review; nothing committed.
+Brief: `docs/claude-explanations-brief.md` in the main project folder. Branch `grounded-explanations`, from `origin/main` at `549d6bb`. Built for review, then committed after Astra's fifth review.
 
 **What changes.** A researcher can ask why figures are what they are, or ask for them in plain language, and get an explanation grounded in curated EPA pages. Invariant 1 is revised (section 1): the model may write labelled explanation paragraphs, but every figure, direction, comparison and citation marker in them is still code's.
 
@@ -613,4 +613,17 @@ Review: `docs/Archive/grounded-explanations-review-5.md` in the main project fol
 
 The full suite passes (495 tests, 4 live tests deselected). Removing each part of the fix fails at least one test (3 mutations checked).
 
-Before the PR: commit the untracked files (`app/explain.py`, `govtools/context.py`, `govtools/sources.json`, `scripts/record_context.py`, the three EPA page recordings and `tests/test_explanations.py`) with the rest, and reconcile `docs/API_FOR_LOVABLE.md` with the guide-fixes PR if it has merged.
+## 40. Lovable guide review (branch `guide-fixes`, after PRs #3–#5; merged as PR #6, numbered after sections 32–39 when merged with grounded explanations)
+
+The guide was checked against real API responses. It now tells Adam to branch on `report_kind` first, lists the fields every new report has, shows every field in its examples, draws a chart only when `chart` has bars, drops the 5–20 s estimate and the build labels. Tests compare the guide with the API.
+
+Astra's review of that commit:
+
+| Finding | Response |
+|---|---|
+| 1. P2: the topic card called the extract "verified totals", but a missing check or one for another file makes both years unverified | The card shows "Local extract" (`name`, `source.fiscal_years`, `source.retrieved_at_utc`). "Verified" stays on years whose `verified` is true. A test covers the real check, a missing check and a check for another file. |
+| 2. P2: in replay mode the card advertised every program and year, but only recorded requests answer | Three card states: live sources off, replay on (recorded responses only, with the two recorded questions offered) and replay off (full range). A test asks the offered questions with recorded responses and checks that New York is declined. |
+| 3. P3: the field list guaranteed `report_kind`, which older saved reports lack | The first branching instruction gives `report.report_kind ?? "extract"`, and the field list covers new responses from `POST /api/ask`. |
+| 4. P3: `evidence_by` is `null` for clarifications and refusals, and example 1's single model call is not universal | The guide shows attribution only for `"model"` or `"code"`, and says that `mode`, `model_calls` and `trace` tell what happened; an offline run of the same question has `model_calls: 0`. |
+
+Removing each fix fails at least one test.
