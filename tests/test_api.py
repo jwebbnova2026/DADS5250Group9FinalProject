@@ -136,3 +136,93 @@ def test_old_report_does_not_open_a_changed_extract(make_client, make_dataset):
     detail = c2.get(f"/api/reports/{rid}/years/2022", headers=h2)
     assert detail.status_code == 409 and "Source extract changed" in detail.json()["detail"]
     assert c2.get(f"/api/reports/{rid}", headers=h2).json()["source_current"] is False
+
+
+def test_a_model_timeout_falls_back_without_broadening_the_question(make_client):
+    """Expansion plan section 4: the offline fallback must keep the state the question names."""
+    def timeout(_messages):
+        raise TimeoutError("simulated model timeout")
+
+    c = make_client(scripts=[[timeout]])
+    h = login(c)
+    assert c.post("/api/invite", headers=h, json={"code": "test-invite"}).status_code == 200
+    rep = ask(c, h, q="what were dwsrf obligations in ca in fy2023?")
+    assert rep["mode"] == "offline" and "TimeoutError" in rep["mode_note"]
+    assert rep["status"] == "unsupported" and rep["answer"] is None and rep["chart"]["bars"] == []
+    assert "$" not in rep["unsupported_reason"]
+
+
+import pytest  # noqa: E402
+
+
+@pytest.mark.parametrize("q", ["WHAT WERE DWSRF OBLIGATIONS IN CA IN FY2023?",
+                               "In ca what were DWSRF obligations for FY2023?",
+                               "DWSRF obligations in wa in FY2023?"])
+def test_timeouts_never_turn_a_state_question_into_a_national_answer(make_client, q):
+    """Astra step 2 review, finding 1."""
+    def timeout(_messages):
+        raise TimeoutError("simulated model timeout")
+
+    c = make_client(scripts=[[timeout]])
+    h = login(c)
+    c.post("/api/invite", headers=h, json={"code": "test-invite"})
+    rep = ask(c, h, q=q)
+    assert rep["mode"] == "offline" and rep["status"] == "unsupported"
+    assert rep["answer"] is None and rep["chart"]["bars"] == [] and "$" not in rep["unsupported_reason"]
+    assert not [t for t in rep["trace"] if t["step"] == "tool_call"]
+
+
+def test_the_national_question_in_capitals_is_still_answered(make_client):
+    c = make_client(key="")
+    rep = ask(c, login(c), q="WHAT WERE DWSRF OBLIGATIONS IN FY2023?")
+    assert rep["status"] == "answered" and "$5,733,901,617.00 in FY2023" in rep["answer"]
+
+
+def test_a_model_claim_never_reaches_the_refusal_or_trace(make_client):
+    """Astra step 2 review, finding 3: the model's filter list is closed codes only."""
+    claim = "California received the most funding at $9,999."
+    c = make_client(scripts=[[interp(fiscal_years=[2023], unsupported_filters=[claim])]])
+    h = login(c)
+    c.post("/api/invite", headers=h, json={"code": "test-invite"})
+    rep = ask(c, h, q="DWSRF obligations in FY2023 by county?")
+    assert rep["status"] == "unsupported" and "breakdown: county" in rep["unsupported_reason"]
+    body = str(rep)
+    assert claim not in body and "9,999" not in body
+
+
+@pytest.mark.parametrize("q", ["DWSRF obligations to the Navajo Nation in FY2023?", "DWSRF obligations Jan. of FY2023?",
+                               "DWSRF obligations by award in FY2023?"])
+def test_timeouts_never_answer_an_unrecognised_qualifier_nationally(make_client, q):
+    """Astra step 2 re-review, finding 1."""
+    def timeout(_messages):
+        raise TimeoutError("simulated model timeout")
+
+    c = make_client(scripts=[[timeout]])
+    h = login(c)
+    c.post("/api/invite", headers=h, json={"code": "test-invite"})
+    rep = ask(c, h, q=q)
+    assert rep["mode"] == "offline" and rep["status"] in ("unsupported", "needs_clarification")
+    assert rep["answer"] is None and rep["chart"]["bars"] == [] and "$" not in str(rep.get("unsupported_reason"))
+    assert not [t for t in rep["trace"] if t["step"] == "tool_call"]
+
+
+def test_unvalidated_tool_arguments_never_reach_the_trace(make_client):
+    """Astra step 2 re-review, finding 4."""
+    import json
+    claim = "Obligations were $9,999,999 according to EPA."
+    noted = {"content": None, "tool_calls": [{"id": "c1", "name": "get_fiscal_year_totals",
+                                               "arguments": json.dumps({"fiscal_years": [2023], "note": claim})}]}
+    unknown = {"content": None, "tool_calls": [{"id": "c2", "name": claim, "arguments": json.dumps({"fiscal_years": [2023]})}]}
+    good = {"content": None, "tool_calls": [{"id": "c3", "name": "get_fiscal_year_totals",
+                                              "arguments": json.dumps({"fiscal_years": [2023]})}]}
+    c = make_client(scripts=[[interp(fiscal_years=[2023]), noted, unknown, good, final("DONE")]], cap=5)
+    h = login(c)
+    c.post("/api/invite", headers=h, json={"code": "test-invite"})
+    rep = ask(c, h, q="DWSRF obligations in FY2023?")
+    reopened = c.get(f"/api/reports/{rep['report_id']}", headers=h).json()
+    for body in (rep, reopened):
+        assert claim not in json.dumps(body) and "9,999,999" not in json.dumps(body)
+    calls = [t for t in rep["trace"] if t["step"] == "tool_call"]
+    assert [t["arguments"] for t in calls] == ["rejected: not the tool's exact arguments"] * 2 + [{"fiscal_years": [2023]}]
+    assert calls[1]["tool"] == "unknown tool" and "error" in calls[0]["result"]
+    assert rep["status"] == "answered" and rep["evidence_by"] == "model" and "$5,733,901,617.00" in rep["answer"]

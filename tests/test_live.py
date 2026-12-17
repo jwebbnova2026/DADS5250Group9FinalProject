@@ -1,6 +1,7 @@
 """Live checks. Excluded by default; run explicitly:  python -m pytest -m live -s
 
 test_reference_question_with_real_model costs one paid model run (a few cents at most).
+test_moderation_endpoint_answers_with_an_explicit_result calls OpenAI's moderation endpoint (free).
 test_usaspending_still_matches calls the public USAspending API (free).
 """
 
@@ -18,6 +19,15 @@ from app.main import ROOT
 pytestmark = pytest.mark.live
 load_dotenv(ROOT / ".env")
 REF_Q = "How much did the federal government obligate for the Drinking Water State Revolving Fund in FY2022 and FY2023?"
+
+
+@pytest.mark.skipif(not os.getenv("OPENAI_API_KEY"), reason="OPENAI_API_KEY not set in .env")
+def test_moderation_endpoint_answers_with_an_explicit_result():
+    """The input guardrail's real endpoint (free): a plain spending question is not flagged."""
+    client = assistant.OpenAIClient(os.environ["OPENAI_API_KEY"], os.getenv("OPENAI_MODEL", "gpt-5.4-mini"))
+    result = client.moderate(REF_Q)
+    print("\nMODERATION:", result)
+    assert result["flagged"] is False and result["categories"] == []
 
 
 @pytest.mark.skipif(not os.getenv("OPENAI_API_KEY"), reason="OPENAI_API_KEY not set in .env")

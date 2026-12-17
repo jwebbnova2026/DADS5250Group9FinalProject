@@ -4,6 +4,7 @@ uvicorn==0.57.0
 pydantic==2.14.4
 python-dotenv==1.2.4
 openai==3.69.1
+mcp==2.3.0  # our govtools MCP server and FastAPI's client (official MCP Python SDK)
 # tests
 pytest==9.2.0
 httpx==0.29.0

@@ -76,22 +76,62 @@ function show(r) {
   if (r.clarification_question) h += `<p><b>Clarification needed:</b> ${esc(r.clarification_question)}</p><p class="note">Type your reply in the box and press Ask; it is sent as a follow-up.</p>`;
   if (r.unsupported_reason) h += `<p><b>Cannot answer:</b> ${esc(r.unsupported_reason)}</p>`;
   h += `<p class="note">${esc(r.mode_note)}</p>`;
-  if (r.citations.length) h += "<ol>" + r.citations.map(c => `<li>${esc(c.text)} <a href="#" data-fy="${c.fiscal_year}">open transactions</a></li>`).join("") + "</ol>";
-  if (r.chart.bars.length) h += chart(r.chart);
-  h += `<details><summary>How this answer was produced (${r.model_calls} model calls)</summary><pre>${esc(JSON.stringify(r.trace, null, 2))}</pre></details></div>`;
+  const live = r.report_kind === "live", cites = r.citations || [], bars = (r.chart && r.chart.bars) || [];
+  // Live and answered: one line per figure, with its cross-check. An unsupported report shows only its reason and
+  // the citation links: a withheld comparison must not print the figure that remains (raw evidence stays in the detail).
+  if (live && r.replayed === true) h += `<p class="note"><b>Recorded USAspending response</b>: replayed from a saved recording, not retrieved for this question.</p>`;
+  else if (live && r.replayed !== false) h += `<p class="note"><b>Saved USAspending response</b>: saved before recordings were labelled, so it may be a recording.</p>`;
+  if (live && r.status === "answered" && (r.observations || []).length) {
+    h += "<ul>" + r.observations.map(o => `<li>${esc(o.scope_label)}: <b>${esc(o.amount_display ?? "withheld")}</b>
+      [${esc(o.citation_id)}] · <span class="${o.check.status === "mismatch" ? "bad" : "ok"}">${esc(o.check.status.replace("_", " "))}</span>
+      <span style="font-size:12px;color:#52607a">${esc(o.check.note)}</span></li>`).join("") + "</ul>";
+  }
+  if (cites.length) h += "<ol>" + cites.map(c => live
+      ? `<li>[${esc(c.citation_id)}] ${esc(c.text)} <a href="#" data-cite="${esc(c.citation_id)}">open saved request</a></li>`
+      : `<li>${esc(c.text)} <a href="#" data-fy="${esc(c.fiscal_year)}">open transactions</a></li>`).join("") + "</ol>";
+  if (bars.length) h += chart(r.chart, live);
+  h += `<details><summary>How this answer was produced (${r.model_calls} model calls, ${r.tool_calls ?? (r.trace || []).filter(t => t.step === "tool_call").length} tool calls)</summary><pre>${esc(JSON.stringify(r.trace, null, 2))}</pre></details></div>`;
   $("out").innerHTML = h;
   document.querySelectorAll("[data-fy]").forEach(el => el.onclick = (ev) => { ev.preventDefault(); openYear(+el.dataset.fy); });
+  document.querySelectorAll("[data-cite]").forEach(el => el.onclick = (ev) => { ev.preventDefault(); openCitation(el.dataset.cite); });
+  document.querySelectorAll("[data-obs]").forEach(el => el.onclick = (ev) => { ev.preventDefault(); openObservation(el.dataset.obs); });
 }
-function chart(c) {
-  const W = 520, H = 240, pad = 50, max = Math.max(...c.bars.map(b => b.value), 1), bw = (W - pad * 2) / c.bars.length;
-  let s = `<svg width="${W}" height="${H + 30}" role="img" aria-label="${esc(c.y_label)} by fiscal year">`;
+function chart(c, live) {
+  const W = 520, H = 240, pad = 50, max = Math.max(...c.bars.map(b => Math.abs(b.value)), 1), bw = (W - pad * 2) / c.bars.length;
+  let s = `<svg width="${W}" height="${H + 30}" role="img" aria-label="${esc(c.y_label)}, ${esc(c.x_label || "")}">`;
   c.bars.forEach((b, i) => {
-    const h = (b.value / max) * (H - 40), x = pad + i * bw + bw * 0.2, y = H - h;
-    s += `<rect class="bar" data-fy="${b.fiscal_year}" x="${x}" y="${y}" width="${bw * 0.6}" height="${h}"><title>Click to see the transactions</title></rect>`;
+    const h = (Math.abs(b.value) / max) * (H - 40), x = pad + i * bw + bw * 0.2, y = H - h;
+    // Live bars open their citation through observation_id; extract bars open the year's transactions.
+    const target = live ? `data-obs="${esc(b.observation_id)}"` : `data-fy="${esc(b.fiscal_year)}"`;
+    const mark = live ? ` (${esc(b.check_status.replace("_", " "))})` : (b.verified ? " ✓" : "");
+    s += `<rect class="bar" ${target} x="${x}" y="${y}" width="${bw * 0.6}" height="${h}"><title>${live ? "Click to see the saved request" : "Click to see the transactions"}</title></rect>`;
     s += `<text x="${x + bw * 0.3}" y="${y - 6}" text-anchor="middle">$${(b.value / 1e9).toFixed(2)}B</text>`;
-    s += `<text x="${x + bw * 0.3}" y="${H + 16}" text-anchor="middle">${esc(b.label)}${b.verified ? " ✓" : ""}</text>`;
+    s += `<text x="${x + bw * 0.3}" y="${H + 16}" text-anchor="middle">${esc(b.label)}${mark}</text>`;
   });
-  return s + `</svg><div style="font-size:12px">${esc(c.y_label)}. Click a bar to check its total. ✓ = independently verified.</div>`;
+  const how = live ? "Click a bar to open its saved USAspending request." : "Click a bar to check its total. ✓ = independently verified.";
+  return s + `</svg><div style="font-size:12px">${esc(c.y_label)}${c.x_label ? " by " + esc(c.x_label) : ""}. ${how}</div>`;
+}
+function openObservation(oid) {
+  const o = (lastReport.observations || []).find(x => x.observation_id === oid);
+  if (!o) { $("detail").innerHTML = `<p class="bad">No observation ${esc(oid)} in this report.</p>`; return; }
+  return openCitation(o.citation_id);
+}
+async function openCitation(cid) {
+  const c = (lastReport.citations || []).find(x => x.citation_id === cid);
+  if (!c) { $("detail").innerHTML = `<p class="bad">No citation ${esc(cid)} in this report.</p>`; return; }
+  let d;
+  try { d = await api(c.detail_path); }
+  catch (e) { $("detail").innerHTML = `<p class="bad">Cannot open ${esc(cid)}: ${esc(e.message)}</p>`; return; }
+  const checks = Array.isArray(d.check) ? d.check : [d.check];
+  let h = `<h2>${esc(d.citation_id)}: saved USAspending request${d.replayed === true ? " (recorded USAspending response)" : d.replayed === false ? "" : " (saved USAspending response)"}</h2>
+    <p>${esc(d.method)} ${esc(d.endpoint)}<br>Retrieved ${esc(d.retrieved_at_utc)} · response SHA-256 ${esc(d.response_sha256)} · ${esc(d.spending_level)} level</p>
+    <ul>${d.observations.map(o => `<li>${esc(o.scope_label)}: <b>${esc(o.amount_display ?? "withheld")}</b></li>`).join("")}</ul>
+    ${checks.map(k => `<p><span class="${k.status === "mismatch" ? "bad" : "ok"}">${esc(k.status.replace("_", " "))}</span>: ${esc(k.note)}${k.compared_with ? " Compared with " + esc(k.compared_with) + "." : ""}</p>`).join("")}
+    <p>Request body:</p><pre>${esc(JSON.stringify(d.request_body, null, 2))}</pre>
+    <p>Result rows used:</p><pre>${esc(JSON.stringify(d.result_rows_used, null, 2))}</pre>
+    <p class="note">${esc(d.reproduce)}</p>`;
+  $("detail").innerHTML = h;
+  $("detail").scrollIntoView({ behavior: "smooth" });
 }
 async function openYear(fy) {
   let d;

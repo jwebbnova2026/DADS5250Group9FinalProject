@@ -6,19 +6,23 @@ Interactive docs: http://localhost:8000/docs
 
 from __future__ import annotations
 
-import json
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
-from . import assistant, data
+from contextlib import asynccontextmanager
+
+from govtools.http import RecordedTransport, Transport
+from govtools.tools import DirectTools, FallbackTools, Tools
+
+from . import assistant, data, guardrails, live
 from .store import Store
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -32,6 +36,10 @@ class Settings:
     invite_code: str = ""
     max_model_calls_per_run: int = 4
     model_runs_per_day: int = 40
+    live_sources: bool = True  # kill switch for the government API tools (LIVE_SOURCES=off)
+    govtools_mcp: bool = True  # call the tools through our MCP server (GOVTOOLS_MCP=off: import them directly)
+    max_tool_calls_per_run: int = 6
+    govtools_replay: str = ""  # GOVTOOLS_REPLAY=<folder>: recorded USAspending responses only, never the network
     allowed_origins: list[str] = field(default_factory=lambda: ["*"])
     db_path: str = "var/app.db"
 
@@ -51,6 +59,10 @@ class Settings:
             invite_code=os.getenv("INVITE_CODE", "").strip(),
             max_model_calls_per_run=int(os.getenv("MAX_MODEL_CALLS_PER_RUN", "4")),
             model_runs_per_day=int(os.getenv("MODEL_RUNS_PER_DAY", "40")),
+            live_sources=os.getenv("LIVE_SOURCES", "on").strip().lower() not in ("off", "0", "false", "no"),
+            govtools_mcp=os.getenv("GOVTOOLS_MCP", "on").strip().lower() not in ("off", "0", "false", "no"),
+            max_tool_calls_per_run=int(os.getenv("MAX_TOOL_CALLS_PER_RUN", "6")),
+            govtools_replay=os.getenv("GOVTOOLS_REPLAY", "").strip(),
             allowed_origins=[o.strip() for o in os.getenv("ALLOWED_ORIGINS", "*").split(",") if o.strip()],
             db_path=db if Path(db).is_absolute() else str(ROOT / db),
         )
@@ -70,6 +82,15 @@ class AskIn(BaseModel):
     follow_up_to: str | None = Field(default=None, description="report_id of a clarification this question answers")
     use_model: bool = Field(default=True, description="false forces the free offline interpreter")
 
+    @field_validator("question")
+    @classmethod
+    def cleaned(cls, v: str) -> str:
+        """Input guardrail 1: control and invisible characters removed (app/guardrails.py)."""
+        v = guardrails.clean_question(v)
+        if not v:
+            raise ValueError("the question is empty once control and invisible characters are removed")
+        return v
+
 
 def build_report(question: str, result: dict, ds: data.Dataset, mode: str, mode_note: str) -> dict:
     years = []
@@ -85,6 +106,7 @@ def build_report(question: str, result: dict, ds: data.Dataset, mode: str, mode_
         })
     src = ds.source
     return {
+        "report_kind": "extract",
         "question": question,
         "combined_question": result.get("combined_question", question),
         "follows_up": None,
@@ -113,6 +135,11 @@ def build_report(question: str, result: dict, ds: data.Dataset, mode: str, mode_
     }
 
 
+def is_extract(report: dict) -> bool:
+    """Reports saved before report_kind existed are extract reports."""
+    return report.get("report_kind", "extract") == "extract"
+
+
 def source_info(ds: data.Dataset) -> dict:
     src, v = ds.source, ds.verification or {}
     return {
@@ -129,18 +156,53 @@ def source_info(ds: data.Dataset) -> dict:
     }
 
 
+def replay_folder(settings: Settings) -> Path | None:
+    """The GOVTOOLS_REPLAY folder, resolved once (relative paths are from the repository root)."""
+    if not settings.govtools_replay:
+        return None
+    folder = Path(settings.govtools_replay)
+    folder = (folder if folder.is_absolute() else ROOT / folder).resolve()
+    if not (folder / "index.json").is_file():
+        raise RuntimeError(f"GOVTOOLS_REPLAY={settings.govtools_replay} has no index.json; "
+                           "the app will not fall back to the network")
+    return folder
+
+
 def create_app(settings: Settings | None = None, dataset: data.Dataset | None = None,
-               model_factory: Callable[[Settings], assistant.ModelClient] | None = None) -> FastAPI:
+               model_factory: Callable[[Settings], assistant.ModelClient] | None = None,
+               transport: Transport | None = None, tools: Tools | None = None) -> FastAPI:
+    """transport: how govtools reaches USAspending (default: the network); tests pass recorded responses,
+    and then the tools are called directly. tools: a ready tools object (tests pass an in-process MCP server).
+    By default the tools run in our MCP server (python -m govtools.mcp_server), with the direct path as fallback.
+    settings.govtools_replay names a folder of recorded responses: the MCP server and the direct fallback
+    both replay it, and a missing folder stops startup rather than switching to the network."""
     settings = settings or Settings.from_env()
+    guardrails.configure_logging()  # refusals are logged at INFO under the plain uvicorn start
     ds = dataset or data.default_dataset()
+    replay = replay_folder(settings) if settings.live_sources else None
+    replay_transport = RecordedTransport(replay) if replay is not None and transport is None else None
+    if not settings.live_sources:
+        tools = None
+    elif tools is None and settings.govtools_mcp and transport is None:
+        from govtools.mcp_client import McpTools, stdio_server  # imported only when MCP is used
+        tools = FallbackTools(McpTools(stdio_server(replay=replay)), DirectTools(replay_transport))
+    elif tools is None:
+        tools = DirectTools(transport or replay_transport)
+
+    @asynccontextmanager
+    async def lifespan(_app):
+        yield
+        if tools is not None:
+            tools.close()  # stops the MCP server subprocess, if one was started
     store = Store(settings.db_path, settings.demo_accounts)
     model_factory = model_factory or (lambda s: assistant.OpenAIClient(s.openai_api_key, s.openai_model))
 
-    app = FastAPI(title="Government spending research assistant (DADS5250 demo)", version="2.0")
+    app = FastAPI(title="Government spending research assistant (DADS5250 demo)", version="2.0", lifespan=lifespan)
     # allow_private_network lets a page served from https://*.lovable.app call this API on
     # localhost in Chrome (Private Network Access preflight). Auth is a bearer token, not cookies.
     app.add_middleware(CORSMiddleware, allow_origins=settings.allowed_origins, allow_methods=["*"],
-                       allow_headers=["*"], allow_private_network=True)
+                       allow_headers=["*"], allow_private_network=True,
+                       expose_headers=["Retry-After"])  # so the browser lets Lovable read a 429's wait
 
     def current_user(authorization: str = Header(default="")) -> dict:
         token = authorization.removeprefix("Bearer ").strip()
@@ -158,11 +220,24 @@ def create_app(settings: Settings | None = None, dataset: data.Dataset | None = 
     def health():
         return {"ok": True, "rows_loaded": len(ds.rows), "model_configured": bool(settings.openai_api_key)}
 
+    attempts = guardrails.AttemptLimiter()  # failed sign-in and invite attempts (section 10, cost)
+
+    def check_attempts(key: tuple) -> None:
+        wait = attempts.blocked_for(key)
+        if wait:
+            guardrails.refused("attempt_limit", f"{key[0]} blocked for {wait} s", key[1])
+            raise HTTPException(429, f"Too many failed attempts. Try again in {(wait + 59) // 60} minute(s).",
+                                headers={"Retry-After": str(wait)})
+
     @app.post("/api/login")
-    def login(body: LoginIn):
+    def login(body: LoginIn, request: Request):
+        key = ("login", body.username.strip().lower(), request.client.host if request.client else "")
+        check_attempts(key)
         token = store.login(body.username, body.password)
         if not token:
+            attempts.fail(key)
             raise HTTPException(401, "Unknown username or wrong password.")
+        attempts.succeed(key)
         user = store.user_for_token(token)
         return {"token": token, "username": user["username"], "invited": user["invited"]}
 
@@ -180,8 +255,12 @@ def create_app(settings: Settings | None = None, dataset: data.Dataset | None = 
 
     @app.post("/api/invite")
     def redeem_invite(body: InviteIn, user: dict = Depends(current_user)):
+        key = ("invite", user["username"])
+        check_attempts(key)
         if not settings.invite_code or body.code.strip() != settings.invite_code:
+            attempts.fail(key)
             raise HTTPException(403, "That invite code is not valid.")
+        attempts.succeed(key)
         store.mark_invited(user["username"])
         return {"invited": True}
 
@@ -189,7 +268,15 @@ def create_app(settings: Settings | None = None, dataset: data.Dataset | None = 
     def topic():
         return {"name": assistant.TOPIC_NAME, "reference_question":
                 "How much did the federal government obligate for the Drinking Water State Revolving Fund in FY2022 and FY2023?",
-                "source": source_info(ds)}
+                "source": source_info(ds),
+                "live_sources": {"enabled": tools is not None, "replay": tools is not None and replay is not None,
+                                 "via": None if tools is None else ("mcp" if isinstance(tools, FallbackTools) else "direct"), "programs": dict(live.KNOWN_PROGRAMS),
+                                 "first_fiscal_year": assistant.FIRST_LIVE_FY,
+                                 "last_fiscal_year": assistant.last_complete_fy(),
+                                 "max_requests_per_question": settings.max_tool_calls_per_run},
+                "guardrails": {"max_question_chars": 500, "topic_gate": True,
+                               "moderation": bool(settings.openai_api_key),
+                               "failed_attempts_per_15_minutes": attempts.limit}}
 
     @app.post("/api/ask")
     def ask(body: AskIn, user: dict = Depends(current_user)):
@@ -198,39 +285,93 @@ def create_app(settings: Settings | None = None, dataset: data.Dataset | None = 
             prior = store.get_report(body.follow_up_to, user["username"])
             if not prior:
                 raise HTTPException(404, "No such report for this account.")
-            prior_q = prior.get("combined_question") or prior["question"]
-            prior_c = prior.get("clarification_question") or ""
+            if prior.get("status") == "needs_clarification":  # only a reply to a clarification is read with it
+                prior_q = prior.get("combined_question") or prior["question"]
+                prior_c = prior.get("clarification_question") or ""
 
+        def refuse(check: str, reason: str, steps: list, shown_question: str, mode: str, note: str) -> dict:
+            """A code-written refusal: no figures, no tools; saved (and logged) like any other answer."""
+            guardrails.refused(check, reason, user["username"])
+            result = {"status": "unsupported", "message": reason, "years": [], "answer": None,
+                      "combined_question": shown_question, "trace": steps, "model_calls": 0}
+            report = build_report(shown_question, result, ds, mode, note)
+            report["follows_up"] = body.follow_up_to
+            report["source_current"] = True
+            store.save_report(user["username"], report)
+            return report
+
+        # Input guardrail 2: the topic gate, before the model or the daily budget is used.
+        if not guardrails.on_topic(f"{prior_q} {body.question}"):
+            return refuse("topic_gate", guardrails.TOPIC_REFUSAL,
+                          [{"step": "guardrail", "check": "topic_gate", "by": "code", "result": "refused"}],
+                          body.question, "offline", "Refused by the topic gate before any model call.")
+
+        steps: list[dict] = []  # guardrail steps, placed before the run's own trace
+        client = None
         if not body.use_model:
             mode, note = "offline", "Offline interpreter requested."
         elif not settings.openai_api_key:
             mode, note = "offline", "No OPENAI_API_KEY is set on the backend, so the free offline interpreter answered."
         elif not user["invited"]:
             mode, note = "offline", "This account has not redeemed an invite, so the free offline interpreter answered."
-        elif not store.take_model_run(settings.model_runs_per_day):
+        elif store.model_runs_today() >= settings.model_runs_per_day:  # checked before anything goes to OpenAI
             mode, note = "offline", (f"The project's daily limit of {settings.model_runs_per_day} model runs is used up, "
                                      "so the free offline interpreter answered.")
         else:
-            mode, note = "model", f"Answered with {settings.openai_model}, capped at {settings.max_model_calls_per_run} calls."
+            # Input guardrail 3: moderation of exactly the text the model would receive (for a reply to a
+            # clarification, the whole exchange), before the model sees it or a model run is spent.
+            step, client = guardrails.moderate(lambda: model_factory(settings),
+                                               assistant.model_message(body.question, prior_q, prior_c))
+            steps.append(step)
+            if step.get("flagged"):
+                return refuse("moderation", guardrails.MODERATION_REFUSAL, steps, guardrails.WITHHELD,
+                              "offline", "Declined by the content check before any model call.")
+            if "error" in step:
+                mode, note = "offline", "The content check was unavailable or inconclusive, so the free offline interpreter answered."
+            elif not store.take_model_run(settings.model_runs_per_day):
+                mode, note = "offline", (f"The project's daily limit of {settings.model_runs_per_day} model runs is used up, "
+                                         "so the free offline interpreter answered.")
+            else:
+                mode, note = "model", f"Answered with {settings.openai_model}, capped at {settings.max_model_calls_per_run} calls."
 
-        model = assistant.CappedModel(model_factory(settings), settings.max_model_calls_per_run) if mode == "model" else None
+        model = assistant.CappedModel(client, settings.max_model_calls_per_run) if mode == "model" else None
+
+        def run(m):
+            result = assistant.run_question(body.question, ds, m, prior_q, prior_c,
+                                            tools=tools, max_tool_calls=settings.max_tool_calls_per_run)
+            result["trace"] = steps + result["trace"]
+            return result
         try:
-            result = assistant.run_question(body.question.strip(), ds, model, prior_q, prior_c)
+            result = run(model)
         except Exception as e:  # network or provider failure: answer offline rather than fail the demo
             if model is None:
                 raise
             note = f"Model call failed ({type(e).__name__}); the free offline interpreter answered instead."
-            mode, result = "offline", assistant.run_question(body.question.strip(), ds, None, prior_q, prior_c)
+            mode, result = "offline", run(None)
+
+        if result.get("route") == "live":  # figures from the government tools: the live report shape
+            if result["status"] == "answered":
+                report, used = live.build_live_report(
+                    body.question, result["plan"], result["evidence"], ds, mode=mode, mode_note=note,
+                    trace=result["trace"], model_calls=result["model_calls"],
+                    max_tool_calls=settings.max_tool_calls_per_run)
+            else:  # a request failed: no figures, nothing to cite
+                report, used = live.failed_live_report(
+                    body.question, result["plan"], result["message"], mode=mode, mode_note=note,
+                    trace=result["trace"], model_calls=result["model_calls"],
+                    tool_calls=sum(t["step"] == "tool_call" for t in result["trace"]),
+                    max_tool_calls=settings.max_tool_calls_per_run), []
+            report["combined_question"] = result["combined_question"]
+            report["follows_up"] = body.follow_up_to
+            store.save_report(user["username"], report, used)
+            return report
 
         if result.get("tool_fallback"):
             note += " The model did not retrieve every year's totals with its tool, so code retrieved them (tool fallback)."
-        report = build_report(body.question.strip(), result, ds, mode, note)
+        report = build_report(body.question, result, ds, mode, note)
         report["follows_up"] = body.follow_up_to
         report["source_current"] = True
-        rid = store.save_report(user["username"], report)
-        for c in report["citations"]:
-            c["detail_path"] = c["detail_path"].replace("{report_id}", rid)
-        store.db.execute("UPDATE reports SET body=? WHERE id=?", (json.dumps(report), rid))
+        store.save_report(user["username"], report)
         return report
 
     @app.get("/api/reports")
@@ -242,7 +383,8 @@ def create_app(settings: Settings | None = None, dataset: data.Dataset | None = 
         report = store.get_report(report_id, user["username"])
         if not report:
             raise HTTPException(404, "No such report for this account.")
-        report["source_current"] = report["source"].get("extract_sha256") == ds.extract_sha256
+        if is_extract(report):  # only extract reports depend on the local file
+            report["source_current"] = report["source"].get("extract_sha256") == ds.extract_sha256
         return report
 
     @app.get("/api/reports/{report_id}/years/{fiscal_year}")
@@ -251,6 +393,8 @@ def create_app(settings: Settings | None = None, dataset: data.Dataset | None = 
         report = store.get_report(report_id, user["username"])
         if not report:
             raise HTTPException(404, "No such report for this account.")
+        if not is_extract(report):
+            raise HTTPException(404, "Live reports have no year detail; open citations[].detail_path instead.")
         if report["source"].get("extract_sha256") != ds.extract_sha256:
             # The rows behind an old answer are only those of the extract it was computed from.
             raise HTTPException(409, "Source extract changed since this report was created, so its transactions "
@@ -271,6 +415,17 @@ def create_app(settings: Settings | None = None, dataset: data.Dataset | None = 
             "problems": s["problems"], "source": source_info(ds),
             "rows": rows,
         }
+
+    @app.get("/api/reports/{report_id}/citations/{citation_id}")
+    def citation_detail(report_id: str, citation_id: str, user: dict = Depends(current_user)):
+        """The saved request behind one live citation. Reads SQLite only, never the network."""
+        report = store.get_report(report_id, user["username"])
+        if not report:
+            raise HTTPException(404, "No such report for this account.")
+        evidence = None if is_extract(report) else store.get_evidence(report_id, user["username"], citation_id)
+        if not evidence:
+            raise HTTPException(404, f"Citation {citation_id} is not part of this report.")
+        return live.citation_detail(report, evidence)
 
     app.state.store, app.state.settings = store, settings
     return app
