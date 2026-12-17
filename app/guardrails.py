@@ -61,10 +61,16 @@ TOPIC_REFUSAL = ("This assistant answers questions about federal spending, such 
                  "program, a fiscal year or a state, so it was not sent to the model or the government tools.")
 
 
+# A request to explain a report's figures ("Explain this comparison in plain English") is on topic: it
+# gets the code-written question asking which comparison (grounded explanations).
+EXPLAIN_REPORT = re.compile(r"\b(explain|plain english|plain language)\b.*\b(comparison|report|figures?|numbers?|"
+                            r"chart|results?|answer|difference|change)\b", re.I)
+
+
 def on_topic(question: str) -> bool:
     """True if the question might be about federal spending; only clearly unrelated text is False."""
     q = question.lower()
-    return bool(SPENDING_WORDS.search(q) or "$" in q or LISTING_NUMBER.search(q)
+    return bool(SPENDING_WORDS.search(q) or "$" in q or LISTING_NUMBER.search(q) or EXPLAIN_REPORT.search(q)
                 or assistant.extract_years(q) or assistant.find_states(question)
                 or assistant.find_other_topic(question))
 

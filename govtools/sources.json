@@ -1,0 +1,38 @@
+{
+  "note": "Curated government context pages (expansion plan section 8). https on .gov hosts only. 'expect' phrases must appear in the page, or it is refused as the wrong page. 'keywords' pick the passages offered to the model. 'explains' lists passages that a person checked as stating the reason for a specific change; none of these pages does, so the assistant never says why a figure changed. Recorded copies: scripts/record_context.py.",
+  "sources": [
+    {
+      "id": "epa-water-infrastructure-investments",
+      "agency": "U.S. Environmental Protection Agency",
+      "title": "Water Infrastructure Investments",
+      "url": "https://www.epa.gov/infrastructure/water-infrastructure-investments",
+      "programs": ["66.468", "66.458"],
+      "topics": ["change", "program"],
+      "expect": ["Infrastructure Investment and Jobs Act", "State Revolving Fund"],
+      "keywords": ["State Revolving Fund", "SRF", "Infrastructure Investment and Jobs Act"],
+      "explains": []
+    },
+    {
+      "id": "epa-dwsrf-allotments",
+      "agency": "U.S. Environmental Protection Agency",
+      "title": "Annual Allotment of Federal Funds to States, Tribes, and Territories",
+      "url": "https://www.epa.gov/dwsrf/annual-allotment-federal-funds-states-tribes-and-territories",
+      "programs": ["66.468"],
+      "topics": ["places", "change", "program"],
+      "expect": ["annual allotment", "survey of water system capital improvement needs"],
+      "keywords": ["allotment"],
+      "explains": []
+    },
+    {
+      "id": "epa-cwsrf-about",
+      "agency": "U.S. Environmental Protection Agency",
+      "title": "About the CWSRF",
+      "url": "https://www.epa.gov/cwsrf/about-cwsrf",
+      "programs": ["66.458"],
+      "topics": ["places", "program"],
+      "expect": ["capitalize state CWSRF loan programs"],
+      "keywords": ["grants", "capitaliz", "loan"],
+      "explains": []
+    }
+  ]
+}

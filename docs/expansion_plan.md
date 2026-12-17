@@ -8,7 +8,7 @@ Today the assistant answers one kind of question, nationwide DWSRF obligations f
 
 Invariants. Every step below must keep these true:
 
-1. **Code writes every sentence the user sees.** The model interprets the question, chooses tools, and chooses which stored observations answer it, or which clarification to ask. Python renders the answer (program, measure, geography, period, amount, direction and citation together; section 5) and the clarifying question (section 5.1). The model never types a figure and writes no text that reaches the user.
+1. **Code writes every figure, and every sentence that states one.** The model interprets the question, chooses tools, and chooses which stored observations answer it, or which clarification to ask. Python renders the answer (program, measure, geography, period, amount, direction and citation together; section 5) and the clarifying question (section 5.1). The model never types a figure. *Revised 2026-12-16 (section 32, approved by John):* for a "why" or "explain" request the model may also write explanation paragraphs. Each is labelled as model-written, cites fact and excerpt IDs, and is checked by code before it is shown. Figures, directions, comparisons and citation markers in it are still rendered by code from placeholders, and a paragraph that fails any check is discarded.
 2. **The answer, chart, citations and reopened report all describe the same spending.** All of them are built from the same saved observations, never recomputed from the local file by year (section 3).
 3. **An answer matches the question's full scope or is not given.** Program, measure, period, geography and every other requested filter must match before evidence is accepted, and before any fallback (section 4). A narrower question never gets a broader total. A plan that contradicts the question is rejected before any spending tool runs.
 4. **"Verified" is reserved for the checked DWSRF extract.** Live figures are labelled "live" plus a cross-check status (section 6).
@@ -135,11 +135,12 @@ Later, separately: `get_breakdown` (section 6), `get_top_awards`, `get_outlays` 
 
 ## 8. Government context from curated `.gov` pages
 
-- Context comes only from the curated list in `govtools/sources.json`: `https`, `.gov` hosts only, checked again after redirects. There is no open discovery, no provider search, and no `.mil`.
+- Context comes only from the curated list in `govtools/sources.json`: `https`, `.gov` hosts only. Redirects are refused, each page has a timeout and a size cap, and the page must be an HTML page whose title and expected passages match the list (section 32). There is no open discovery, no provider search, no URL from a question, model or page, and no `.mil`.
 - `get_context` stores the cleaned page text (scripts, hidden text and markup removed) and splits it into excerpts with IDs (`X1`, `X2`). The model sees excerpt text only as delimited data, and selects excerpt IDs.
 - **Code inserts the stored excerpt text** in quotation marks with the page title, link and retrieval date. The model never repeats the text, so it cannot misquote it. Figures inside an excerpt are the agency's words. They are never used in calculations or comparisons.
 - A missing or failed context source never removes a complete spending answer.
 - Broader `.gov` discovery is deferred until the first context example (EPA's DWSRF page) passes offline.
+- *As built (section 32):* `get_context` takes a curated source ID, never a URL, and runs through the same tools layer as the spending tool (our MCP server, with the direct path as fallback). At most 2 pages per question, within the question's remaining request budget.
 
 ## 9. Limits
 
@@ -470,3 +471,146 @@ Removing each fix fails at least one test: 3 for the retrieval stop, 1 each for 
 | 2. P3: the fake client stored a reference to the message list, so a test read a tool result the model never received | The fake client stores a copy of the messages at each call. The two-call test asserts that no request contained a tool result. The split-year test checks the third request, which carries the first tool result, for raw amounts. |
 
 Removing each fix fails at least one test.
+
+## 32. Change: grounded explanations (2026-12-16, approved by John)
+
+Brief: `docs/claude-explanations-brief.md` in the main project folder. Branch `grounded-explanations`, from `origin/main` at `549d6bb`. Built for review; nothing committed.
+
+**What changes.** A researcher can ask why figures are what they are, or ask for them in plain language, and get an explanation grounded in curated EPA pages. Invariant 1 is revised (section 1): the model may write labelled explanation paragraphs, but every figure, direction, comparison and citation marker in them is still code's.
+
+**Request types.** `Interpretation.request_type` is `lookup`, `why`, `explain` or `outcome`. The question's own wording decides when the plan disagrees (`find_request`: outcome first, then why, then explain). A lookup is unchanged and makes no extra model call.
+
+- `outcome` ("Did the increased funding improve water quality?"): unsupported, with a code-written explanation that obligations are commitments and USAspending has no results data.
+- `explain` with nothing to explain ("Explain this comparison in plain English" with no report selected and no program or years): a code-written clarification asking which comparison.
+- `why` and `explain` with a full scope: answered as a lookup, then the explanation step runs.
+
+**One explanation step** (`app/explain.py`), after the report's figures are validated and before it is saved, for both report kinds. It reuses the run's model client and call counter.
+
+*Steps as revised after Astra's review (section 33):*
+
+1. Facts from the report, by ID (`O1`, `O2` on a live report, `1`, `2` on an extract report, `change` for the comparison). Code writes each as a complete sentence with its amount, citation markers (both operands for `change`) and its verification or cross-check status. The model sees a label for each, with that status and its source, but no amount.
+2. Premise check (why requests): the new request's own words are compared with the saved comparison. A contradicted premise gets a code correction; an unclear one (no place named, or both directions) a code question. Neither gets a model explanation.
+3. Context: up to 2 curated sources that fit the program and the comparison (`change`, `places` or `program`), through `tools.context`, counted in the question's request budget (6). Excerpts are exact page text; instruction-like passages are dropped.
+4. One structured-output call (`EXPLAIN_PROMPT`, `EXPLAIN_SCHEMA`): the model chooses facts and up to 3 excerpts, and writes at most 2 interpretation paragraphs with `refs`.
+5. Code writes the `figures` paragraph from the chosen facts and the `agency` paragraph by quoting the chosen excerpts word for word. It checks each interpretation (`paragraph_problems`): references must be chosen facts or excerpts and at least one is required; no placeholder, marker, link, digit, currency, percent, number, size or verification wording; no place, program or other measure outside the report; no causal wording unless it cites a passage approved for exactly this comparison. Then a second model call checks each sentence against what its paragraph cites (section 35; this replaced the word-overlap, direction and negation checks of section 33). A paragraph with any problem is discarded whole; the trace keeps problem codes only.
+6. Code adds the limits: obligations are commitments, and (for a why request with no approved reason) that no cause is given.
+
+No curated page currently carries an `explains` entry, so no explanation can yet state a cause. The team adds one only after a person checks that the passage states the reason for that specific change. An entry must name the program, the exact fiscal years, the geography (`national` or the states), the location basis and the comparison type; anything else does not match.
+
+**Guardrails kept.** `use_model: false`, no key, an uninvited account or a used-up daily limit: no OpenAI call; the explanation has code paragraphs and excerpts only. Replay (`GOVTOOLS_REPLAY`) serves recorded pages only. `LIVE_SOURCES=off`: no context is fetched. A model or page failure keeps the validated report.
+
+**Explaining a saved report.** `POST /api/ask` accepts `explain_report_id`. The report must belong to the account (404 otherwise) and must not be combined with `follow_up_to` (400). Code refuses, as a saved unsupported report and before any model run, when the selected report is not answered, when its extract has changed, when it asks about outcomes, or when the request names something the report does not cover: a year, place, program, measure or filter, another location basis, calendar years, nationwide instead of state figures, or combined instead of separate figures (or the reverse). Wording about the reader or the style ("to someone who doesn't know what an obligation is", "in plain English", "what an obligation means") is removed before this check. Moderation checks the selected report's question and the new request together. The figures, citations and saved evidence are copied into a new report (nothing is re-fetched), with `explains_report` set to the selected report's ID, so citation links keep working.
+
+**API.** Reports may carry an optional `explanation` object (Adam's guide, "Explanations"). Older reports and lookups have none.
+
+**Not verified.** One paid gpt-5.4 run (2026-12-16, the nationwide why question) was made with the first design, before Astra's review: 3 model calls; two agency summaries passed, two paragraphs were rejected as unknown references. No paid run has been made with the revised design. The examples in Adam's guide come from scripted model replies run through the real checks. A real model may write interpretations the grounding check rejects; then the explanation keeps the code paragraphs and excerpts.
+
+## 33. Review response (Astra, grounded explanations review)
+
+Review: `docs/Archive/grounded-explanations-review.md` in the main project folder (verdict: hold). The agency paragraph and the figures are now written by code; the model chooses facts and excerpts and writes only a labelled interpretation, which code checks for grounding (section 32, steps 1–6).
+
+| Finding | Response |
+|---|---|
+| 1. P1: an invented cause or project citing a real excerpt passed as an EPA statement; "not" anywhere exempted a causal sentence | Agency statements are the chosen excerpts quoted word for word by code (`agency`, `by: "code"`); the model never paraphrases the agency. Interpretations must be grounded in what they cite (at least half of each sentence's specific words), may not use negation (code writes every negative conclusion and the no-cause limit), and may use causal wording only with a passage approved for exactly this program, fiscal years, geography, basis and comparison (`approved_reason`). Tests: both invented statements through the API and after reopening; the negation exception; each binding field. |
+| 2. P1: "did not commit {1}" with `refs: ["2"]`, and an unreferenced claim about treatment costs, passed | Figures are complete sentences written by code (`figures`), with markers for both operands of a comparison and refs derived from the chosen facts. Model prose may contain no placeholder, figure or negation, must cite at least one chosen fact or excerpt, and must be grounded in it. Tests: both statements rejected, through the API and in unit tests. |
+| 3. P1: a linked request for place of performance, calendar year or the nationwide comparison returned the state recipient figures | `scope_change` also compares the location basis, calendar versus fiscal years, nationwide versus state figures, and combined versus separate figures with the saved report, and refuses before moderation or any model run. Control: a linked request restating the same scope is explained. |
+| 4. P1: the premise was read from the original and new questions together, so the first-named state and an earlier "rise" decided it | The premise comes from the new request alone (for a reply to a clarification, the reply first, then the original question). A request naming no place, or claiming both directions, gets a code question instead of a model explanation. `cause_supported` is a boolean on every why request, including corrections. Tests: both state orders with both directions, a later "fall" after an earlier "rise", and an unclear subject. |
+| 5. P2: the brief's "Explain that comparison to someone who doesn't know what an obligation is", "Explain this result" and "Explain what an obligation means" were refused as new filters | Wording about the reader, style or terms is removed before the scope check, which now uses only explicit filters and unresolved qualifier phrases (not every unknown word). Explain requests are grounded in a short code-written glossary as well as the facts and excerpts. Tests: the brief's exchange with and without a selected report; a named recipient is still refused. |
+| 6. P2: the model received no verification or cross-check status | Each fact's label (sent to the model) and code sentence carry its status: "independently verified" or "not independently verified" for the extract; the cross-check result and whether the USAspending response was recorded, saved or retrieved for live figures, plus the source. Interpretations may not claim verification. Tests: verified versus unverified extract, matched and recorded live figures, and an older citation without the recorded flag. |
+
+Also from this round: the paid run's rejected paragraphs (unknown references) cannot recur in the same way, because `change` is now a fact ID the model may choose and cite.
+
+Removing each fix fails at least one test (23 mutations checked).
+
+## 34. Review response (Astra, grounded explanations re-review)
+
+Review: `docs/Archive/grounded-explanations-review-2.md` in the main project folder (verdict: hold).
+
+| Finding | Response |
+|---|---|
+| 1. P1: free-form interpretation can still state a cause the sources do not give ("accounts for") or reverse a definition ("An obligation is a payment.") while passing the word checks | John chose to keep model prose and add a second model call that checks each sentence (section 35), rather than Astra's suggestion of code-rendered definitions and causes, which would limit explanations to what a glossary and approved passages cover. In the paid run on the section-33 design, both of gpt-5.4's interpretation paragraphs were rejected, so the explanations users saw were already the code-written figures, quoted excerpts and limits. |
+| 2. P1: audience and style wording ("for my class", "to someone who…") matched up to the end of the request, so a new state, year or basis written after it slipped past the scope check | The definition and audience phrases are now bounded: each removes only its own clause, never the rest of the request. Tests: each brief phrase followed by a new state, year, basis or recipient is refused; the brief's own wording on its own is still explained. |
+| 3. P1: a leading "compared with Texas, why did California…" or a negated claim ("why didn't Texas get more") took the wrong state, or the wrong direction, as the premise | The premise check finds the baseline ("than", "compared with", "relative to", "versus", "against", "exceed", "behind", "below", "above"). With one place named, it is the subject unless it is the baseline; with two, exactly one must be the baseline, or the request gets a code question. Negation in the claim makes the premise unclear instead of reversing it. Tests: both orders with a leading and a trailing baseline, both directions, negated claims over places and over time, and two places with no baseline. |
+
+The full suite passes (439 tests, 4 live tests deselected). Removing each fix for findings 2 and 3 fails at least one test (6 mutations checked).
+
+## 35. Change: a second model call checks the interpretation (2026-12-16, chosen by John)
+
+Responds to section 34, finding 1. Word lists cannot tell a reversed definition or an unstated cause from a faithful sentence, and in the paid run the word-overlap rule rejected every paragraph gpt-5.4 wrote. John chose to keep model prose and have it checked, rather than have code render every sentence.
+
+**How it works.**
+1. The writing call is unchanged: the model picks facts and excerpts and writes up to two interpretation paragraphs with refs.
+2. Code keeps the checks it can decide exactly (`paragraph_problems`): refs present and chosen; no placeholder, marker, link, digit, number word, size word or verification wording; no place, program or measure outside the report; no causal wording without an approved passage. It drops the word-overlap rule and the direction and negation word lists.
+3. If any paragraph passes, one more model call (`check_sentences`, `CHECK_PROMPT`, schema `sentence_check`) receives each paragraph's sentences, split by code, with only the material that paragraph cites: fact labels (with a comparison's two operands), excerpts in full with their approval mark, and the glossary for an explain request. It never sees the request or the amounts. For each sentence it returns a verdict (`supported`, `unsupported` or `contradicted`; "unsupported" when unsure), the words of the cited material that state it, and whether the sentence states a cause.
+4. Code keeps a paragraph only if every sentence has a verdict, every verdict is `supported`, each quoted evidence (at least two words) really appears in that paragraph's cited material, and no sentence states a cause without an approved passage. Each sentence needs exactly one verdict; a missing or repeated verdict, in either order, rejects its paragraph (section 37). `cause_supported` is true only for a kept paragraph that states a cause (by the checker or code's word list), which needs an approved passage.
+5. Fail closed: if the check call fails, reaches the call cap or does not match its schema, every paragraph is dropped (`not_checked`) and the code paragraphs remain. The trace gains a `check_explanation` step with verdict counts; rejected paragraphs keep problem codes only (`checker_unsupported`, `checker_contradicted`, `checker_no_verdict`, `checker_evidence_not_in_sources`, `cause_not_approved`, `not_checked`).
+6. Cost: one more model call per explanation with a paragraph to check (3 for a live why request instead of 2), within the run's cap of 25. The brief asked for one call; this is the change John approved.
+
+**Limits.** The checker is a model, so it can be wrong; code's checks and the evidence quotation are the backstop, and it is told to reject when unsure. Offline tests script the checker, so they show what code does with each verdict, not how well a real model judges. Only a paid run shows that.
+
+**Tests.** The checker sees each paragraph's sentences and only what it cites, without amounts; one unsupported sentence removes only its paragraph; Astra's examples ("accounts for", "An obligation is a payment") pass code's checks and are not shown, through `/api/ask` and after reopening, with the figures kept; evidence not in the sources or a single word is refused; a missing verdict is refused; a check failure, a malformed check reply or the call cap shows no interpretation but keeps the quoted excerpts; nothing that code already rejected is sent to the checker. The full suite passes (451 tests, 4 live tests deselected). Removing each rule fails at least one test (14 mutations checked).
+
+**Paid run (2026-12-16, gpt-5.4, approved by John).** The nationwide why question, with USAspending and the EPA pages replayed: 4 model calls (plan, retrieve, write, check), status `fallback`. The model chose `change`, `1`, `2` and excerpts `X1`, `X2`, `X5`, and wrote two paragraphs. Code rejected the second for a number word ("from one fiscal year to the next"), so only the first went to the checker. That paragraph had two sentences. The checker marked the first supported, quoting the `change` fact. It marked the second unsupported: "The agency pages say this program receives annual federal funds, and they also say the infrastructure law delivers funding for drinking water infrastructure, including funding for the Drinking Water State Revolving Fund." The sentence combines two excerpts, and the prompt asks for evidence "from one passage", which may have pushed the verdict to unsupported. The researcher saw the code figures, the three quoted excerpts and the limits.
+
+**Not verified.** Whether evidence from more than one cited passage would let such a sentence through, and how the checker judges other questions.
+
+## 36. Change: looser interpretation rules (2026-12-16, chosen by John)
+
+John's view after the section-35 paid run: the rules were so tight that explanations were not useful. Every "why" answer said no cause is given, even where the EPA pages plainly describe new funding for the program, and faithful sentences were dropped. With the sentence check in place, code now keeps only the checks that protect something specific and leaves meaning to the checker.
+
+| Rule before | Now |
+|---|---|
+| No number words ("from one fiscal year to the next" failed) | No digits, currency or percent signs, and no words for amounts (hundred to trillion, percent, half, double, twice and the like). Ordinary words such as "one" are allowed |
+| No size words (the model could not repeat EPA's own "largest investment") | Removed; the checker allows a size or direction only when the cited material states it |
+| No verification words (check, match, correct, accurate, reliable…) | Only claims that the data was verified, cross-checked, confirmed, audited or certified |
+| No outlays, payments or "spent" in why answers | Removed; the checker judges it |
+| No place or program outside the report | Allowed where a cited excerpt names it |
+| Evidence quoted from one passage | One quotation from each passage the sentence draws on, separated by " \| "; code checks every quotation is in the paragraph's cited material |
+| No causal wording without an approved passage | A **possible factor** is allowed: a hedged sentence ("may have contributed", "could be related") in a paragraph that cites an excerpt, which the checker confirms states the factor itself for this program. A cause stated as fact still needs an approved passage. The checker classes each sentence's cause as `none`, `possible` or `asserted`; code rejects `asserted` without an approved passage and `possible` without a cited excerpt |
+
+When a kept paragraph names a possible factor, code's limit reads: "No agency passage approved for this comparison states why …. The possible factor above comes from an agency page; these figures do not show that it is the cause." `cause_supported` stays `false` unless a person approves the passage (`explains` in `govtools/sources.json`).
+
+**What still holds.** Code writes every figure, and the model writes no digit or amount. Agency statements are code-quoted excerpts. Every model sentence must pass the sentence check, and the paragraph is dropped if any sentence fails or the check fails. Premise checks, scope checks and the limits are unchanged.
+
+**Against Astra's earlier reviews.** Review 1 (finding 1) asked for no causal wording without an approved passage. A hedged possible factor goes back on that, on purpose: the checker requires the factor itself to be in the cited excerpt, the wording must say "may", and code labels it as not established by the figures.
+
+**Tests.** A hedged possible factor citing an excerpt is shown, and the limit names it, through `/api/ask` and after reopening. Code enforces the checker's cause reading: an `asserted` cause without an approved passage, and a `possible` factor without a cited excerpt. Evidence from several passages passes, and a quotation not in the sources fails. A place or program named by a cited excerpt passes, and the same sentence without that excerpt fails. Ordinary number words, size words, other measures and plain "checks" now pass code. Amount words, verification claims and an unhedged cause still fail. The full suite passes (460 tests, 4 live tests deselected). Removing each rule fails at least one test (12 mutations checked).
+
+**Paid run (2026-12-16, gpt-5.4, approved by John).** The same nationwide why question, with USAspending and the EPA pages replayed: 4 model calls, status `explained`, `cause_supported: false`. The model chose `change` and excerpts `X1`, `X2`, `X3` (the infrastructure law's water funding, its Drinking Water SRF amount, and the lead service line amount) and wrote two paragraphs. Both passed code; the checker supported both sentences of the first, classing the second as a possible factor with a quotation from each of the three excerpts, and found the second paragraph's sentence unsupported ("those EPA statements suggest the program had more federal support available in this period, which could be related to the rise"). Shown to the researcher: the code figures; the three quoted excerpts; "Nationwide DWSRF obligations were higher in the later year. A possible factor is that EPA says the infrastructure law provides a very large federal investment in water infrastructure, including funding for the Drinking Water State Revolving Fund and a separate amount for lead service line replacement through that fund."; and code's limits, including that the figures do not show the possible factor is the cause.
+
+**Not verified.** Other questions (the two-state comparison, explain requests) with the real checker.
+
+## 37. Review response (Astra, grounded explanations review 3)
+
+Review: `docs/Archive/grounded-explanations-review-3.md` in the main project folder (verdict: hold for findings 1 and 2). Astra keeps the two-call design and possible factors (sections 35 and 36).
+
+| Finding | Response |
+|---|---|
+| 1. P1: "Why did obligations double?", "…increase by 50%?" and "…rise from FY2023 to FY2022?" passed the premise check on a +82.6% report, and "didn’t" with a curly apostrophe escaped the negation rule | Apostrophes and quotes are straightened before the premise is read. A request that states a size of change (amount words such as double or half, a percent, a dollar sign, or size words such as sharply or slightly), or an explicit "from FY… to FY…" with the later year first, gets a code question that shows the actual change and suggests a request code can check (`premise_reason`); `premise` is `unclear`, the trace adds `premise_reason`, and no model call is made. Code does not try to judge whether a stated size fits. Tests: the three questions on a saved nationwide report and both apostrophes on the Texas and California report, each with zero model calls; control: "Why did obligations rise from FY2022 to FY2023?" is still explained. Also checked: the brief's "doesn’t know" phrase with a curly apostrophe still passes the scope check. |
+| 2. P1: a possible factor ("A change in state deadlines may have contributed…") was shown with a quote from the spending comparison only, and the limit called it an agency statement | Quotations are matched within one cited source each: a fact label, an excerpt's passage (titles and other metadata excluded), or the glossary. A possible factor needs at least one quotation from a cited agency excerpt; a cause stated as fact needs one from an approved excerpt. This applies whether the checker or code's cause words find the cause, so a checker that misreads a cause as "none" does not bypass it. A quotation may begin with the ID or heading the checker saw. The checker prompt says causes must be quoted from an excerpt, not the spending facts. Tests through `/api/ask` and after reopening: fact-only evidence and a title are refused; an excerpt quotation and mixed fact and excerpt evidence are shown. Unit tests: the approved-excerpt rule, a quotation spanning two sources, and a cause the checker missed. |
+| 3. P2: two verdicts for one sentence ("supported", then "contradicted") published the rejected claim | Each sentence needs exactly one verdict; duplicates in either order reject that paragraph (`checker_duplicate_verdict`), and other paragraphs are kept. The checker prompt asks for exactly one entry per sentence; section 35 is updated. Tests: both orders through `/api/ask`, with the second paragraph still shown. |
+
+The full suite passes (477 tests, 4 live tests deselected). Removing each fix fails at least one test (11 mutations checked; two survived at first, so tests were added for a cause the checker misses).
+
+## 38. Review response (Astra, grounded explanations review 4)
+
+Review: `docs/Archive/grounded-explanations-review-4.md` in the main project folder (verdict: hold for finding 1). All review-3 examples pass.
+
+| Finding | Response |
+|---|---|
+| 1. P1: "Explain the 50% increase.", "Explain the decline from FY2022 to FY2023." and "Why was FY2023 lower than FY2022?" reached the writer and checker with no premise check | The premise check runs for explain requests as well as why requests. For a comparison over time, a higher/lower claim names years, and the subject year is told from its baseline ("than", "compared with") as places are; when it cannot be told, a why request gets the code question. An explain request that names nothing to compare ("Explain the higher figure") claims nothing to check, and in explain requests "more" and "less" count only before "than", so "in more detail" is not a claim. A stated size needs a number with "%" or "percent" or a dollar sign and number ("Explain the percent change" is neutral). Also found: the scope check refused "Explain this in more detail" and "in less technical words" as new filters; bounded phrases for detail, technical level, "in other words", "more simply" and "step by step" are now removed as style wording. Tests: Astra's four requests on a saved report, each corrected with zero model calls and zero context requests; controls: "Explain this comparison in plain English", "Explain this increase in plain English", "Explain this in more detail, more simply", "Why was FY2023 higher than FY2022?" and a leading "Compared with FY2022" are explained; "more detail" and "less technical" on the two-state report; unit tests for year subjects and baselines. |
+| 2. P2: the same possible factor carried the cause warning for "why" but not for "Explain this increase in plain English" | The cause limitation is added whenever a shown paragraph names a possible factor, for either request type; `cause_supported` stays `null` for explain requests. A plain definition with no factor gets only the general limitation. Tests: the explain request with a supported possible factor (and after reopening), and a plain-English explanation without one. |
+
+The full suite passes (489 tests, 4 live tests deselected). Removing each fix fails at least one test (9 mutations checked).
+
+## 39. Review response (Astra, grounded explanations review 5)
+
+Review: `docs/Archive/grounded-explanations-review-5.md` in the main project folder (verdict: ready for PR). Both review-4 findings are resolved.
+
+| Finding | Response |
+|---|---|
+| 1. P2: "Explain FY2022 in greater detail", "Explain FY2023 in fewer words", "Explain California in greater detail" and "Explain the increase to someone who doesn't know what an obligation is" got an unnecessary premise correction | The scope and premise checks now read the same cleaned text (`without_style` in `app/main.py`): apostrophes straightened, then the bounded definition, audience and style phrases removed. Moderation and the writer still receive the request as asked. Tests: the four examples (and a curly apostrophe) are explained, and the writer receives the original wording; control: "Explain why FY2022 was higher than FY2023." is still corrected with no model call. The tests that refuse a real scope change after a style phrase still pass. |
+
+The full suite passes (495 tests, 4 live tests deselected). Removing each part of the fix fails at least one test (3 mutations checked).
+
+Before the PR: commit the untracked files (`app/explain.py`, `govtools/context.py`, `govtools/sources.json`, `scripts/record_context.py`, the three EPA page recordings and `tests/test_explanations.py`) with the rest, and reconcile `docs/API_FOR_LOVABLE.md` with the guide-fixes PR if it has merged.

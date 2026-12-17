@@ -61,11 +61,17 @@ def test_an_unrecorded_request_is_refused_not_invented():
 
 
 def test_every_fixture_is_indexed_and_carries_no_secret():
+    from govtools.context import load_sources
     index = json.loads((FIXTURES / "index.json").read_text(encoding="utf-8"))
     stems = {r["stem"] for r in index["recordings"]}
-    on_disk = {p.name.removesuffix(".response.json") for p in FIXTURES.glob("*.response.json")}
+    on_disk = {p.name.removesuffix(".response.json") for p in FIXTURES.glob("*.response.json")} | \
+        {p.name.removesuffix(".response.html") for p in FIXTURES.glob("*.response.html")}
     assert stems == on_disk
+    curated = {s.url for s in load_sources().values()}
     for r in index["recordings"]:
+        if r.get("method") == "GET":  # a curated context page, recorded by scripts/record_context.py
+            assert r["endpoint"] in curated and "?" not in r["endpoint"]
+            continue
         assert r["endpoint"] == SPENDING_OVER_TIME
         text = (FIXTURES / f"{r['stem']}.request.json").read_text().lower()
         assert not any(word in text for word in ("key", "token", "password", "secret"))
