@@ -4,6 +4,8 @@ Several questions are adapted from the earlier build's evaluation set
 (data/eval/dev.jsonl and test.jsonl on branch 'build'); the id is noted where so.
 """
 
+import re
+
 import pytest
 
 from app import assistant, data
@@ -171,10 +173,16 @@ def test_tool_rejects_years_outside_the_answer():
     assert "error" in out
 
 
-@pytest.mark.parametrize("text,ok", [("For FY2022 or FY2023?", True), ("Oct 2021 to Sep 2022?", True),
-                                     ("The $3.1B obligated?", False), ("About 3 billion?", False)])
-def test_figure_rule_for_clarifying_questions(text, ok):
-    assert (assistant.figure_problems(text, [], years_in_text=True) == []) is ok
+@pytest.mark.parametrize("reason", ["ambiguous_program", "missing_program", "ambiguous_place", "unclear_measure",
+                                    "unclear_year_basis", "missing_year", "incomplete_comparison",
+                                    "incomplete_combination", "conflict", "none"])
+@pytest.mark.parametrize("live_on", [False, True])
+def test_clarifying_questions_are_code_written_without_figures(reason, live_on):
+    """Every clarifying question comes from clarification_text: no amounts, only fiscal years and listing numbers."""
+    text = assistant.clarification_text(reason, "FY2022 and FY2023", "This assistant covers program obligations.",
+                                        ["66.458", "66.468"], live_on)
+    assert "$" not in text and "%" not in text
+    assert not re.search(r"\d", re.sub(r"FY\d{4}|\b\d{2}\.\d{3}\b", "", text))
 
 
 # Astra review P1: the offline interpreter must not silently change the question.

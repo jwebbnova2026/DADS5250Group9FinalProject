@@ -201,7 +201,7 @@ def build_live_report(question: str, plan: RequestPlan, evidence: list[tuple[Sco
 
     comparison = _comparison(plan, observations)
     answer = _answer(plan, observations, comparison)
-    chart = _chart(plan, observations)
+    chart = _chart(observations)
     for o in observations:
         o.pop("_amount")
     report = {**base, "status": "answered", "answer": answer, "unsupported_reason": None,
@@ -273,7 +273,7 @@ def _varying(scopes: list[Scope]) -> set[str]:
     return {k for k in dumps[0] if any(d[k] != dumps[0][k] for d in dumps[1:])}
 
 
-def _chart(plan: RequestPlan, obs: list[dict]) -> dict | None:
+def _chart(obs: list[dict]) -> dict | None:
     """Bars labelled by year or by place. None when the labels would not tell the bars apart."""
     scopes = [Scope.model_validate(o["scope"]) for o in obs]
     varying = _varying(scopes)

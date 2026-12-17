@@ -553,10 +553,10 @@ def check_plan(interp: Interpretation, question: str) -> tuple[Interpretation, l
         "quarters": [q for q in interp.quarters if q not in f["quarters"]],
         "months": [m for m in interp.months if m not in f["months"]],
     }
-    for field, extra in invented.items():
-        if extra and not (field == "states" and f["ambiguous_places"]):  # "in me" may be Maine: ask, below
-            conflicts.append(f"{field}: plan names {extra}, the question does not")
-            update[field] = [x for x in update.get(field, getattr(interp, field)) if x not in extra]
+    for name, extra in invented.items():
+        if extra and not (name == "states" and f["ambiguous_places"]):  # "in me" may be Maine: ask, below
+            conflicts.append(f"{name}: plan names {extra}, the question does not")
+            update[name] = [x for x in update.get(name, getattr(interp, name)) if x not in extra]
     return (interp.model_copy(update=update) if update else interp), added, conflicts
 
 
@@ -833,43 +833,9 @@ def run_tool(name: str, args: dict, ds: data.Dataset, allowed: list[int]) -> dic
 # prose at all: a second review showed that even with amounts bound to their years, model
 # wording could reverse a finding ("fell" when obligations rose). {fact:FY2022} renders as
 # one unit, "$3,139,360,952.00 in FY2022 [1]", so an amount cannot be detached from its year.
-# figure_problems() still screens the model's clarifying questions for figures.
+# Clarifying questions are code-written too (clarification_text).
 
 PLACEHOLDER = re.compile(r"\{fact:FY(\d{4})\}|\{change:FY(\d{4})-FY(\d{4})\}")
-NUMBER_WORDS = re.compile(
-    r"\b(zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|twenty|thirty|forty|fifty|"
-    r"hundred|thousand|million|billion|trillion|percent|half|double[sd]?|doubling|triple[sd]?|twice|thrice)\b", re.I)
-
-
-def figure_problems(text: str, allowed_years: list[int], years_in_text: bool = False) -> list[str]:
-    """Reasons a model-written text may not be shown. Empty list means it passes.
-
-    Answers (years_in_text=False): no digits at all outside placeholders, so no year label
-    can be put next to the wrong fact. Clarifying questions (years_in_text=True): four-digit
-    years are allowed, any other figure is not.
-    """
-    problems = []
-    for y1, a, b in PLACEHOLDER.findall(text):
-        for y in ([y1] if y1 else [a, b]):
-            if int(y) not in allowed_years:
-                problems.append(f"placeholder for FY{y}, which was not answered")
-    bare = PLACEHOLDER.sub(" ", text)
-    for m in re.finditer(r"\{[^}]*\}", bare):
-        problems.append(f"unknown placeholder {m.group(0)}")
-    bare = re.sub(r"\{[^}]*\}", " ", bare)
-    for m in re.finditer(r"(?:FY\s?)?\d+(?:[,.]\d+)*", bare):
-        tok = m.group(0)
-        digits = re.sub(r"\D", "", tok)
-        is_year = len(digits) == 4 and tok.replace("FY", "").strip() == digits
-        if is_year and years_in_text:
-            continue
-        problems.append(f"year label outside a fact placeholder: '{tok}'" if is_year
-                        else f"figure not produced by code: '{tok}'")
-    if "$" in bare or "%" in bare:
-        problems.append("currency or percent sign outside a placeholder")
-    for m in NUMBER_WORDS.finditer(bare):
-        problems.append(f"number word '{m.group(0)}'")
-    return problems
 
 
 def verification_suffix(years: list[int], ds: data.Dataset) -> str:

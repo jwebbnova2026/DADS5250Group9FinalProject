@@ -358,7 +358,7 @@ def allowed_refs(facts: Facts, chosen_facts: list[str], chosen_excerpts: list[st
     return out
 
 
-def paragraph_problems(p: dict, facts: Facts, excerpts: dict[str, dict], request_type: str,
+def paragraph_problems(p: dict, facts: Facts, excerpts: dict[str, dict],
                        chosen_facts: list[str] | None = None, chosen_excerpts: list[str] | None = None) -> list[str]:
     """Problem codes for one interpretation paragraph. Empty means it may be shown."""
     chosen_facts = list(facts.rendered) if chosen_facts is None else chosen_facts
@@ -693,7 +693,7 @@ def explain(report: dict, request_text: str, request_type: str, model: CappedMod
             for n, p in enumerate(items[:MAX_INTERPRETATION], start=1):
                 ok = (isinstance(p, dict) and isinstance(p.get("text"), str) and isinstance(p.get("refs"), list)
                       and all(isinstance(r, str) for r in p["refs"]))
-                problems = (paragraph_problems(p, facts, excerpts, request_type, chosen_facts, chosen_excerpts)
+                problems = (paragraph_problems(p, facts, excerpts, chosen_facts, chosen_excerpts)
                             if ok else ["not_the_schema"])
                 if problems:
                     rejected.append({"paragraph": n, "problems": problems})

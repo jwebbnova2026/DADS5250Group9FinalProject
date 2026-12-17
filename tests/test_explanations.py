@@ -268,7 +268,7 @@ def test_a_negation_does_not_exempt_a_cause():
     facts = explain.facts_for(_extract_report())
     x = {"X1": {"text": "water infrastructure investment", "title": "t", "agency": "EPA", "explains": []}}
     p = {"text": "Water infrastructure investment, not inflation, drove the obligations.", "refs": ["X1"]}
-    problems = explain.paragraph_problems(p, facts, x, "why")
+    problems = explain.paragraph_problems(p, facts, x)
     assert "cause_not_approved" in problems
 
 
@@ -314,7 +314,7 @@ def test_a_cause_is_shown_only_with_a_bound_approved_passage(client):
     ({"text": "The grant covers the entire treatment cost.", "refs": []}, "no_reference"),  # SYNTHETIC
 ])
 def test_report_specific_claims_need_code_figures_and_references(p, problem):
-    assert problem in explain.paragraph_problems(p, explain.facts_for(_extract_report()), {}, "why")
+    assert problem in explain.paragraph_problems(p, explain.facts_for(_extract_report()), {})
 
 
 def test_a_figure_can_only_appear_in_a_code_sentence(client):
@@ -362,27 +362,27 @@ EXCERPTS = {"X1": {"text": "EPA sets each annual allotment through a survey of c
     ({"text": "x" * 701, "refs": ["X1"]}, "length"),
 ])
 def test_each_unsafe_paragraph_is_rejected(p, problem):
-    assert problem in explain.paragraph_problems(p, FACTS, EXCERPTS, "why")
+    assert problem in explain.paragraph_problems(p, FACTS, EXCERPTS)
 
 
-@pytest.mark.parametrize("p, kind", [
-    ({"text": "EPA sets each annual allotment through a survey of capital improvement needs.", "refs": ["X1"]}, "why"),
-    ({"text": "These are obligations to recipients in Texas and California.", "refs": ["change"]}, "why"),
+@pytest.mark.parametrize("p", [
+    {"text": "EPA sets each annual allotment through a survey of capital improvement needs.", "refs": ["X1"]},
+    {"text": "These are obligations to recipients in Texas and California.", "refs": ["change"]},
     # what code cannot judge goes to the checker: meaning, negation and direction against the cited facts
-    ({"text": "Texas hired consultants for pipelines.", "refs": ["X1"]}, "why"),  # SYNTHETIC
-    ({"text": "The survey has never covered Texas.", "refs": ["X1"]}, "why"),  # SYNTHETIC
-    ({"text": "Texas received more than California.", "refs": ["change"]}, "why"),
+    {"text": "Texas hired consultants for pipelines.", "refs": ["X1"]},  # SYNTHETIC
+    {"text": "The survey has never covered Texas.", "refs": ["X1"]},  # SYNTHETIC
+    {"text": "Texas received more than California.", "refs": ["change"]},
     # loosened (section 36): ordinary number words, size words, other measures, and hedged possible factors
-    ({"text": "Obligations moved from one fiscal year to the next.", "refs": ["change"]}, "why"),
-    ({"text": "Texas received a significant share.", "refs": ["change"]}, "why"),
-    ({"text": "Outlays follow the allotment survey.", "refs": ["X1"]}, "why"),
-    ({"text": "The survey checks capital improvement needs.", "refs": ["X1"]}, "why"),
-    ({"text": "The allotment survey may have contributed to the gap.", "refs": ["X1", "change"]}, "why"),
-    ({"text": "An obligation is a binding promise of federal money; the payment, called an outlay, comes later.",
-      "refs": ["change"]}, "explain"),
+    {"text": "Obligations moved from one fiscal year to the next.", "refs": ["change"]},
+    {"text": "Texas received a significant share.", "refs": ["change"]},
+    {"text": "Outlays follow the allotment survey.", "refs": ["X1"]},
+    {"text": "The survey checks capital improvement needs.", "refs": ["X1"]},
+    {"text": "The allotment survey may have contributed to the gap.", "refs": ["X1", "change"]},
+    {"text": "An obligation is a binding promise of federal money; the payment, called an outlay, comes later.",
+     "refs": ["change"]},
 ])
-def test_paragraphs_code_cannot_fault_pass_to_the_checker(p, kind):
-    assert explain.paragraph_problems(p, FACTS, EXCERPTS, kind) == []
+def test_paragraphs_code_cannot_fault_pass_to_the_checker(p):
+    assert explain.paragraph_problems(p, FACTS, EXCERPTS) == []
 
 
 def test_unknown_selections_fall_back_to_the_comparison(client):
@@ -488,7 +488,7 @@ def test_what_the_checker_rejects_is_never_shown(client, text, refs, check, prob
     q = "Explain this comparison of Texas and California in FY2023" if kind == "explain" else TX_CA_WHY
     r = ask(c, h, q)
     assert explain.paragraph_problems({"text": text, "refs": refs}, explain.facts_for(r), {
-        x["excerpt_id"]: {**x, "explains": []} for x in r["explanation"]["excerpts"]}, kind) == []
+        x["excerpt_id"]: {**x, "explains": []} for x in r["explanation"]["excerpts"]}) == []
     reopened = c.get(f"/api/reports/{r['report_id']}", headers=h).json()["explanation"]
     for shown in (r["explanation"], reopened):
         assert text not in json.dumps(shown) and shown["status"] == "fallback"
@@ -544,9 +544,9 @@ def test_a_place_or_program_named_by_a_cited_excerpt_may_be_named():
     x = {"X1": {"text": "For states and Puerto Rico, the allotment covers the Clean Water SRF too.", "title": "t",
                 "agency": "EPA", "explains": []}}
     p = {"text": "The allotment covers Puerto Rico and the Clean Water SRF.", "refs": ["X1"]}
-    assert explain.paragraph_problems(p, FACTS, x, "why") == []
+    assert explain.paragraph_problems(p, FACTS, x) == []
     assert {"place_outside_report", "program_outside_report"} <= set(
-        explain.paragraph_problems({**p, "refs": ["change"]}, FACTS, x, "why"))
+        explain.paragraph_problems({**p, "refs": ["change"]}, FACTS, x))
 
 
 # ---------------------------------------------------------------- Astra review 3
