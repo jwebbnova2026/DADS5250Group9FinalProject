@@ -2,7 +2,15 @@
 
 Record on the laptop running the backend. Speakers in [brackets] are for the team to assign. The wording of model-mode answers varies between runs, so rehearse each question once on the day and say on camera what the report shows, not what this outline predicts.
 
-**Before recording:** `python -m pytest` passes; backend running (`uvicorn app.main:create_app --factory --port 8000`); `.env` has `OPENAI_API_KEY`; the demo account has redeemed the invite. There is no daily limit on model runs unless `MODEL_RUNS_PER_DAY` is set; if it is, check `GET /api/me` for runs left. For a recording that must not depend on the network, set `GOVTOOLS_REPLAY=tests/fixtures/usaspending`: the live questions below are among the recorded ones.
+**Before recording:** `python -m pytest` passes; backend running (`uvicorn app.main:create_app --factory --port 8000`); `.env` has `OPENAI_API_KEY`; the demo account has redeemed the invite. There is no daily limit on model runs unless `MODEL_RUNS_PER_DAY` is set; if it is, check `GET /api/me` for runs left.
+
+**Choose one of three set-ups, and rehearse in the one you will record in:**
+
+| Set-up | How | What the table below can show |
+|---|---|---|
+| Live (default) | Internet on, `GOVTOOLS_REPLAY` empty, model checkbox ticked | Every row |
+| Recorded government data, live model | `GOVTOOLS_REPLAY=tests/fixtures/usaspending` in `.env`, restart the backend, keep internet on | Every row. USAspending and EPA answers come from the recordings (the report says "recorded USAspending response"), but moderation and the model still call OpenAI. The California and Texas question is among the recorded ones |
+| Fully offline | As above, and also untick the model checkbox (`use_model: false`) | The figures, chart, transactions, saved requests, the comparison, and an explanation with the code-written figures and limits plus the retrieved EPA excerpts (listed with a note, not quoted in an agency paragraph, since the model chooses which to quote). Skip what needs the model or the internet: the model's tool call in the trace (2:00), the usaspending.gov transaction link (3:15), the checked model paragraph (6:30) and moderation. Say on camera that this run uses the offline interpreter |
 
 | Time | What to show | What to say | Speaker |
 |---|---|---|---|
@@ -19,4 +27,4 @@ Record on the laptop running the backend. Speakers in [brackets] are for the tea
 | 8:00–8:30 | Terminal: `python -m pytest` | The offline suite: data rules, reconciliation, private reports, live reports from recorded responses, guardrails, explanations. Show `test_reports_are_private_to_their_account` (another account gets 404). | [ ] |
 | 8:30–9:30 | One slide | Limitations (verified extract is one program and two years; live figures are cross-checked, not verified to the same standard; explanations are context, not established causes) and AI use. | [ ] |
 
-**Backup:** if Lovable cannot reach `localhost`, use the backend test page at `http://localhost:8000/`, which shows the same API responses. If the model is unavailable, the offline interpreter still answers and the report says so in `mode_note`. If USAspending is slow or down, restart with `GOVTOOLS_REPLAY=tests/fixtures/usaspending`.
+**Backup:** if Lovable cannot reach `localhost`, use the backend test page at `http://localhost:8000/`, which shows the same API responses. If the model is unavailable, the offline interpreter still answers and the report says so in `mode_note`. If USAspending is slow or down, switch to the recorded set-up above (the model still needs internet); with no internet at all, use the fully offline set-up.

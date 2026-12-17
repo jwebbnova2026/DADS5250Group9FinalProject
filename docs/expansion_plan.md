@@ -84,7 +84,7 @@ The tools live in one package, `govtools/`, which holds all source rules and gua
 - **Guardrails live in `govtools`, not in the transport** (`http.py`): an exact (method, URL) allowlist, https only, redirects refused, a 20-second timeout, a 1 MB response cap, a 15-minute in-process cache, and no key. The direct path therefore applies the same rules.
 - **Three implementations of one interface** (`govtools/tools.py`): `DirectTools` (in-process), `McpTools` (the MCP path) and `FallbackTools`, which uses the direct path only if the MCP server cannot start. A tool's refusal is never retried elsewhere. The client refuses evidence whose bytes do not hash to the reported SHA-256 or whose request body is not the one govtools builds. `GOVTOOLS_MCP=off` uses the direct path.
 - **Code calls the tools, not the model.** The plan already fixes every scope, so a model tool call would add a call without adding information. The model's part is the interpretation, checked by `check_plan`. The extract's own retrieval step uses model tool calling over the local file (`get_fiscal_year_totals`, `get_data_caveats`).
-- **Recorded responses.** `RecordedTransport` replays `tests/fixtures/usaspending` byte for byte and refuses any request that was not recorded. `GOVTOOLS_REPLAY` points the app at it for an offline demo; tests always use it. `scripts/record_usaspending.py` and `scripts/record_context.py` record through the same guardrails.
+- **Recorded responses.** `RecordedTransport` replays `tests/fixtures/usaspending` byte for byte and refuses any request that was not recorded. `GOVTOOLS_REPLAY` points the app at it, so USAspending and EPA need no network; tests always use it. Replay does not affect the model: a fully offline run also needs model use off (`use_model: false`). `scripts/record_usaspending.py` and `scripts/record_context.py` record through the same guardrails.
 
 ## 8. Grounded explanations
 
@@ -98,7 +98,7 @@ A researcher can ask why figures are what they are, or ask for them in plain Eng
 - the direction (rise or fall; higher or lower), with the subject told from its baseline ("than", "compared with") for both places and years;
 - a negated or two-way claim, a stated size ("doubled", "by 50%", "sharply") and years read backwards ("from FY2023 to FY2022") cannot be checked by code.
 
-A contradicted premise gets a code correction stating the actual comparison; an unclear one gets a code question with an example code can check. Neither makes a model call or fetches context. An explain request that names nothing to compare claims nothing to check.
+A contradicted premise gets a code correction stating the actual comparison; an unclear one gets a code question with an example code can check. Either skips the explanation calls and EPA context retrieval. A new question may already have used a planning call and spending requests to get the figures; a request on a selected report makes no model call. An explain request that names nothing to compare claims nothing to check.
 
 **The explanation step** (`app/explain.py`), after the figures are validated and before saving:
 1. **Facts by ID** (`O1`, `1`, `change`). Code writes each chosen fact as a complete sentence with its amount, citation markers (both operands of a comparison) and verification or cross-check status. The model sees labels without amounts.
