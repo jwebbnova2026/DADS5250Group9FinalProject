@@ -450,3 +450,14 @@ At the team's request, on branch `model-and-limits` (after PR #3):
 - **Question length:** up to 5000 characters (was 500). `GET /api/topic` reports `guardrails.max_question_chars: 5000`.
 
 The other guardrails are unchanged: cleaning, the topic gate, moderation before every model run, the sign-in and invite lockout, and the live-tool cap of 6 requests per question. Sections 9 and 10 above describe the earlier limits.
+
+## 30. Review response (Astra, model and limits review)
+
+| Finding | Response |
+|---|---|
+| 1. P2: `scripts/compare_modes.py` still defaulted to `gpt-5.4-mini` and 4 calls, so an evaluation could describe a different configuration from the demo | The script reads the model and call cap from `Settings.from_env()` (as the app does) and prints them once before the results. Blank `OPENAI_MODEL` or `MAX_MODEL_CALLS_PER_RUN` lines now also mean the defaults. Tests cover unset values, blank values and explicit overrides, with no network. Earlier results stay labelled with the model they were run on (`gpt-5.4-mini`, 2026-12-15). |
+| 2. P2: Adam's guide still said questions over 500 characters get 422 | The guide says 5000 and tells Adam to read `GET /api/topic` → `guardrails.max_question_chars` for the input limit and counter. A test checks the guide against `MAX_QUESTION_CHARS`. |
+| 3. P3: a model repeating a complete totals request was called until the cap (25 calls) | Extract retrieval ends after a tool response that covers every requested year. The 25-call ceiling is unchanged. A normal model run now makes 2 calls (interpret, one tool call) instead of 3. Tests: a repeating model makes 2 calls, coverage built over two calls ends at 3, and a model that never covers every year hits the cap and code fetches the totals. |
+| Demo configuration: an existing `.env` keeps the old three values | README upgrade note: remove or update only `OPENAI_MODEL`, `MAX_MODEL_CALLS_PER_RUN` and `MODEL_RUNS_PER_DAY`, then restart the backend. |
+
+Removing each fix fails at least one test: 3 for the retrieval stop, 1 each for the script's model and cap.

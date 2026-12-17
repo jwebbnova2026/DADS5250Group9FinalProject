@@ -57,7 +57,7 @@ def test_paid_model_needs_an_invite(make_client):
     assert c.post("/api/invite", headers=h, json={"code": "wrong"}).status_code == 403
     assert c.post("/api/invite", headers=h, json={"code": "test-invite"}).json() == {"invited": True}
     second = ask(c, h)
-    assert second["mode"] == "model" and second["model_calls"] == 3
+    assert second["mode"] == "model" and second["model_calls"] == 2
     assert second["evidence_by"] == "model" and second["tool_fallback"] is False
 
 
@@ -92,16 +92,55 @@ def test_with_no_daily_limit_model_runs_never_run_out(make_client):
     assert c.get("/api/me", headers=h).json()["model_runs_left_today"] is None
 
 
+def no_local_env(monkeypatch):
+    """Settings.from_env without the developer's .env and without these variables."""
+    from app import main
+    monkeypatch.setattr(main, "load_dotenv", lambda *a, **k: None)
+    for var in ("OPENAI_MODEL", "MAX_MODEL_CALLS_PER_RUN", "MODEL_RUNS_PER_DAY"):
+        monkeypatch.delenv(var, raising=False)
+
+
 def test_default_model_and_limits(monkeypatch):
     from app.main import Settings
-    s = Settings()
+    no_local_env(monkeypatch)
+    for s in (Settings(), Settings.from_env()):
+        assert (s.openai_model, s.max_model_calls_per_run, s.model_runs_per_day) == ("gpt-5.4", 25, None)
+    for var in ("OPENAI_MODEL", "MAX_MODEL_CALLS_PER_RUN", "MODEL_RUNS_PER_DAY"):
+        monkeypatch.setenv(var, "")  # blank lines in .env mean the defaults too
+    s = Settings.from_env()
     assert (s.openai_model, s.max_model_calls_per_run, s.model_runs_per_day) == ("gpt-5.4", 25, None)
-    monkeypatch.setenv("MODEL_RUNS_PER_DAY", "")  # present but empty, so a local .env cannot fill it in
-    assert Settings.from_env().model_runs_per_day is None
     monkeypatch.setenv("MODEL_RUNS_PER_DAY", "0")  # 0 still switches the model off
     assert Settings.from_env().model_runs_per_day == 0
     monkeypatch.setenv("MODEL_RUNS_PER_DAY", "12")
-    assert Settings.from_env().model_runs_per_day == 12
+    monkeypatch.setenv("OPENAI_MODEL", "gpt-5.4-mini")
+    monkeypatch.setenv("MAX_MODEL_CALLS_PER_RUN", "4")
+    s = Settings.from_env()
+    assert (s.openai_model, s.max_model_calls_per_run, s.model_runs_per_day) == ("gpt-5.4-mini", 4, 12)
+
+
+def test_the_mode_comparison_uses_the_apps_model_and_cap(monkeypatch, capsys):
+    """Astra model-and-limits review, P1: scripts/compare_modes.py reads Settings.from_env, no network."""
+    from scripts import compare_modes
+    no_local_env(monkeypatch)
+    assert compare_modes.model_config() == ("gpt-5.4", 25)
+    monkeypatch.setenv("OPENAI_MODEL", "gpt-5.4-mini")
+    monkeypatch.setenv("MAX_MODEL_CALLS_PER_RUN", "4")
+    assert compare_modes.model_config() == ("gpt-5.4-mini", 4)
+    monkeypatch.delenv("OPENAI_MODEL")
+    monkeypatch.delenv("MAX_MODEL_CALLS_PER_RUN")
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    clients, caps = [], []
+    monkeypatch.setattr(compare_modes.assistant, "OpenAIClient", lambda key, model: clients.append((key, model)) or object())
+    monkeypatch.setattr(compare_modes.assistant, "CappedModel",
+                        lambda client, cap: caps.append(cap) or type("M", (), {"calls": 0})())
+    monkeypatch.setattr(compare_modes.assistant, "run_question",
+                        lambda *a, **k: {"status": "unsupported", "message": "stub", "trace": []})
+    monkeypatch.setattr(compare_modes.sys, "argv", ["compare_modes.py", "--model"])
+    compare_modes.main()
+    out = capsys.readouterr().out
+    assert out.count("Model: gpt-5.4, capped at 25 calls per run") == 1
+    n = len(compare_modes.QUESTIONS)
+    assert clients == [("test-key", "gpt-5.4")] * n and caps == [25] * n
 
 
 def test_questions_up_to_5000_characters_are_accepted(make_client):

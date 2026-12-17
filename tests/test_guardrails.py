@@ -358,3 +358,12 @@ c.post("/api/ask", headers={"Authorization": "Bearer " + t}, json={"question": "
     assert done.returncode == 0, done.stderr
     assert "app.guardrails refused check=topic_gate user=researcher_a" in done.stderr
     assert "poem" not in done.stderr and "pw-secret-a" not in done.stderr
+
+
+def test_the_guide_gives_the_current_question_limit():
+    """Astra model-and-limits review, P2: Adam's guide must not say 500, and points to /api/topic."""
+    from pathlib import Path
+    from app.main import MAX_QUESTION_CHARS
+    guide = " ".join((Path(__file__).resolve().parents[1] / "docs" / "API_FOR_LOVABLE.md").read_text(encoding="utf-8").split())
+    assert "500 characters" not in guide and f"over {MAX_QUESTION_CHARS} characters" in guide
+    assert "`GET /api/topic` → `guardrails.max_question_chars`" in guide

@@ -54,10 +54,10 @@ class Settings:
         db = os.getenv("DB_PATH", "var/app.db")
         return cls(
             openai_api_key=os.getenv("OPENAI_API_KEY", "").strip(),
-            openai_model=os.getenv("OPENAI_MODEL", "gpt-5.4").strip(),
+            openai_model=(os.getenv("OPENAI_MODEL", "").strip() or "gpt-5.4"),
             demo_accounts=accounts,
             invite_code=os.getenv("INVITE_CODE", "").strip(),
-            max_model_calls_per_run=int(os.getenv("MAX_MODEL_CALLS_PER_RUN", "25")),
+            max_model_calls_per_run=int(os.getenv("MAX_MODEL_CALLS_PER_RUN", "").strip() or "25"),
             model_runs_per_day=_optional_int(os.getenv("MODEL_RUNS_PER_DAY", "")),
             live_sources=os.getenv("LIVE_SOURCES", "on").strip().lower() not in ("off", "0", "false", "no"),
             govtools_mcp=os.getenv("GOVTOOLS_MCP", "on").strip().lower() not in ("off", "0", "false", "no"),

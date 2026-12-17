@@ -66,6 +66,8 @@ API documentation is at http://localhost:8000/docs.
 2. In the app, redeem the invite code from `.env` (`INVITE_CODE`). Only invited accounts use the model; everyone else gets the free offline interpreter.
 3. Cost guards: each question makes at most `MAX_MODEL_CALLS_PER_RUN` (25) model calls, and questions may be up to 5000 characters. There is no daily limit on model runs by default. Set `MODEL_RUNS_PER_DAY` to cap the whole project per UTC day (0 switches the model off). When a cap is set and used up, questions are still answered offline. Invited users have no per-account quota.
 
+**Upgrading an existing `.env`.** A `.env` copied from the earlier template still sets `OPENAI_MODEL=gpt-5.4-mini`, `MAX_MODEL_CALLS_PER_RUN=4` and `MODEL_RUNS_PER_DAY=40`, which override the new defaults. Remove or update only those three lines (leave the key and every other setting as they are), then restart the backend. `GET /api/me` shows `model_runs_left_today: null` when there is no daily limit.
+
 Optional checks with a key or internet:
 
 ```powershell
@@ -76,7 +78,7 @@ python -m pytest -m live -s
 python scripts/compare_modes.py --model
 ```
 
-`-m live` makes one paid model run and one free moderation check, and re-runs the USAspending check, which rewrites `data/verification.json`. `compare_modes.py --model` makes 10 paid runs, one per question.
+`-m live` makes one paid model run and one free moderation check, and re-runs the USAspending check, which rewrites `data/verification.json`. `compare_modes.py --model` makes 10 paid runs, one per question, with the app's own model and call cap (it prints both first).
 
 ## Refreshing the data
 

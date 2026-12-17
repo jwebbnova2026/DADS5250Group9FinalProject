@@ -7,7 +7,7 @@ Owner of the frontend: Adam. Owner of the backend: John. The backend runs on the
 - Show figures exactly as the API returns them. Use `total_display` for text and `value` only to size chart bars. Do not round, add or re-compute.
 - Send `Authorization: Bearer <token>` on every call after sign-in. Bearer tokens, not cookies.
 - Errors come back as `{"detail": "..."}` with 401 (not signed in), 403 (bad invite code), 404 (not found, including another account's report), 409 (an old report's source extract has since changed) or 429 (too many failed sign-in or invite attempts; the `Retry-After` header, readable from the browser, gives the seconds to wait). Show `detail` to the user.
-- **Validation errors (422) are different:** `detail` is a list, such as `{"detail": [{"loc": ["body", "question"], "msg": "Value error, the question is empty once control and invisible characters are removed", ...}]}`. They are sent for an empty question, one made only of invisible or control characters, and one over 500 characters. Show `detail[0].msg`. A frontend can branch on `typeof detail === "string"`.
+- **Validation errors (422) are different:** `detail` is a list, such as `{"detail": [{"loc": ["body", "question"], "msg": "Value error, the question is empty once control and invisible characters are removed", ...}]}`. They are sent for an empty question, one made only of invisible or control characters, and one over 5000 characters. Show `detail[0].msg`. For the input limit and a character counter, read `GET /api/topic` → `guardrails.max_question_chars` (5000) rather than hard-coding a number. A frontend can branch on `typeof detail === "string"`.
 
 ## Guardrails (branch `expand-capabilities`, build step 5)
 
