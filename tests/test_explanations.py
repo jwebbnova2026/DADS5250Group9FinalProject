@@ -1,4 +1,4 @@
-"""Grounded explanations (docs/expansion_plan.md sections 32 to 36).
+"""Grounded explanations (docs/expansion_plan.md section 8).
 
 Offline: USAspending responses and EPA pages are replayed from tests/fixtures/usaspending, and the
 model is scripted (FakeModel), including the second call that checks each sentence: these tests show
@@ -242,7 +242,7 @@ def test_the_same_facts_get_different_explanations_for_different_requests(client
     assert "Request type: why" in reqs[1]["messages"][1]["content"] and explain.GLOSSARY not in reqs[1]["messages"][1]["content"]
 
 
-# ---------------------------------------------------------------- Astra finding 1: invented agency statements and causes
+# ---------------------------------------------------------------- invented agency statements and causes
 
 @pytest.mark.parametrize("text, check, problem", [
     ("EPA confirms the change was caused by drought, not inflation.", [], "cause_not_approved"),  # SYNTHETIC cause
@@ -307,7 +307,7 @@ def test_a_cause_is_shown_only_with_a_bound_approved_passage(client):
     assert not any("does not give a cause" in p["text"] for p in e["paragraphs"])
 
 
-# ---------------------------------------------------------------- Astra finding 2: figures in false sentences
+# ---------------------------------------------------------------- figures in false sentences
 
 @pytest.mark.parametrize("p, problem", [
     ({"text": "The federal government did not commit {1}.", "refs": ["2"]}, "marker_placeholder_or_link"),
@@ -372,7 +372,7 @@ def test_each_unsafe_paragraph_is_rejected(p, problem):
     {"text": "Texas hired consultants for pipelines.", "refs": ["X1"]},  # SYNTHETIC
     {"text": "The survey has never covered Texas.", "refs": ["X1"]},  # SYNTHETIC
     {"text": "Texas received more than California.", "refs": ["change"]},
-    # loosened (section 36): ordinary number words, size words, other measures, and hedged possible factors
+    # allowed: ordinary number words, size words, other measures, and hedged possible factors
     {"text": "Obligations moved from one fiscal year to the next.", "refs": ["change"]},
     {"text": "Texas received a significant share.", "refs": ["change"]},
     {"text": "Outlays follow the allotment survey.", "refs": ["X1"]},
@@ -428,7 +428,7 @@ def test_a_model_failure_during_the_explanation_keeps_the_report(client):
     assert r["explanation"]["status"] == "fallback" and "ConnectionError" in r["explanation"]["note"]
 
 
-# ---------------------------------------------------------------- Astra re-review, finding 1: the sentence check
+# ---------------------------------------------------------------- the sentence check
 
 TWO = reply(["change"], ["X2"],
             ("EPA sets each state's annual allotment through a survey of water system capital improvement needs.", ["X2"]),
@@ -468,7 +468,7 @@ def test_one_unsupported_sentence_removes_only_its_paragraph(client):
     assert step["paragraphs_rejected"] == [{"paragraph": 2, "problems": ["checker_unsupported"]}]
 
 
-# SYNTHETIC statements from Astra's re-review: each passes code's word checks, and the checker stops it.
+# SYNTHETIC statements: each passes code's word checks, and the checker stops it.
 @pytest.mark.parametrize("text, refs, check, problem", [
     ("The allotment survey accounts for the gap between Texas and California.", ["X2", "change"],
      checker("unsupported", cause="asserted", evidence=""), "cause_not_approved"),
@@ -498,7 +498,7 @@ def test_what_the_checker_rejects_is_never_shown(client, text, refs, check, prob
     assert problem in step["paragraphs_rejected"][0]["problems"]
 
 
-# ---------------------------------------------------------------- loosened rules (section 36)
+# ---------------------------------------------------------------- possible factors and ordinary words
 
 POSSIBLE = reply(["change"], ["X2"], (
     "EPA sets each state's annual allotment through a survey of water system capital improvement needs, which may "
@@ -549,7 +549,7 @@ def test_a_place_or_program_named_by_a_cited_excerpt_may_be_named():
         explain.paragraph_problems({**p, "refs": ["change"]}, FACTS, x))
 
 
-# ---------------------------------------------------------------- Astra review 3
+# ---------------------------------------------------------------- quotes, verdicts and causes
 
 @pytest.mark.parametrize("follow", [
     "Why did obligations double?",                      # the report shows +82.6%
@@ -664,7 +664,7 @@ def test_two_verdicts_for_one_sentence_reject_its_paragraph_only(client, first, 
     assert step["paragraphs_rejected"] == [{"paragraph": 1, "problems": ["checker_duplicate_verdict"]}]
 
 
-# ---------------------------------------------------------------- Astra review 4
+# ---------------------------------------------------------------- premises in follow-up questions
 
 @pytest.mark.parametrize("follow", [
     "Why did obligations increase by 50%?",
@@ -734,7 +734,7 @@ def test_a_possible_factor_carries_the_cause_warning_in_plain_english_too(client
     assert plain["status"] == "explained" and [p["kind"] for p in plain["paragraphs"]].count("limitation") == 1
 
 
-# ---------------------------------------------------------------- Astra review 5
+# ---------------------------------------------------------------- explain requests
 
 @pytest.mark.parametrize("first_q, follow", [
     (NAT_Q, "Explain FY2022 in greater detail"),
@@ -795,7 +795,7 @@ def test_a_check_reply_in_the_wrong_shape_is_refused():
         explain.verdict_problems(cand, [{"sentence": "P1S1", "verdict": "maybe"}], facts, {}, "why")
 
 
-# ---------------------------------------------------------------- Astra finding 4: premises
+# ---------------------------------------------------------------- false premises
 
 @pytest.mark.parametrize("use_model", [False, True])
 def test_a_false_premise_gets_a_code_correction_and_no_explanation_call(client, use_model):
@@ -817,7 +817,7 @@ def test_a_false_premise_gets_a_code_correction_and_no_explanation_call(client, 
     ("Why was California lower than Texas?", "true"),
     ("Why did Texas get more?", "true"),
     ("Why was it higher?", "unclear"),
-    # Astra re-review, finding 3: the baseline can come first, and a negated claim is unclear
+    # The baseline can come first, and a negated claim is unclear
     ("Compared with California, why were obligations higher in Texas?", "true"),
     ("Compared with California, why were obligations lower in Texas?", "false"),
     ("Why did California get less than Texas?", "true"),
@@ -859,7 +859,7 @@ def test_premise_rules():
     assert explain.premise_check("Why did it not rise?", facts) == "unclear"
 
 
-# ---------------------------------------------------------------- Astra finding 6: verification and provenance
+# ---------------------------------------------------------------- verification and provenance
 
 def test_the_model_receives_each_facts_verification_status(client, make_dataset):
     rows = [row("K1", "2022-03-01", "100.00"), row("K2", "2023-03-01", "250.00")]
@@ -1082,12 +1082,12 @@ def test_another_accounts_report_cannot_be_explained(client):
     (NAT_Q, "Explain the outlays", "names outlays"),
     (NAT_Q, "Explain it for the Navajo Nation", "a filter, period or breakdown"),
     (NAT_Q, "Did this improve water quality?", "not what the money achieved"),
-    # Astra finding 3: the basis, the period basis, national versus state, and combined versus separate
+    # The basis, the period basis, national versus state, and combined versus separate
     (CA_TX_LOOKUP, "Explain these amounts for work performed in Texas and California", "names place of performance"),
     (CA_TX_LOOKUP, "Explain this for calendar year 2023", "names calendar years"),
     (CA_TX_LOOKUP, "Explain the nationwide comparison", "names nationwide figures"),
     (CA_TX_LOOKUP, "Explain the combined total for both states", "names a combined total"),
-    # Astra re-review, finding 2: a phrase about the reader must not hide a data change after it
+    # A phrase about the reader must not hide a data change after it
     (CA_TX_LOOKUP, "Explain this for a beginner using outlays instead.", "names outlays"),
     (CA_TX_LOOKUP, "Explain this for a beginner, but use calendar year 2023.", "names calendar years"),
     (CA_TX_LOOKUP, "Explain the difference to my class for New York in FY2020.", "names FY2020; New York"),

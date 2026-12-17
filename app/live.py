@@ -1,7 +1,7 @@
 """Live reports: figures fetched from the USAspending API for one question.
 
-Implements build step 1 of docs/expansion_plan.md: the report contract (sections 3-6).
-The scope schema, the request rules and Evidence live in govtools (build step 3), which fetches
+The report contract of docs/expansion_plan.md (sections 3-6).
+The scope schema, the request rules and Evidence live in govtools, which fetches
 the evidence; they are re-exported here. This module turns a plan and its evidence into a report.
 
 Rules (read these before changing anything):

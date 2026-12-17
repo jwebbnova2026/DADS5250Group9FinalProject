@@ -2,7 +2,7 @@
 
 One scope describes one figure: program, measure, one period and a geography. The same schema
 is used in the interpreted question, in every tool request and in every saved observation, so
-they can be compared field by field. Moved here from app/live.py in build step 3 so that the
+they can be compared field by field. It lives here, not in app/live.py, so that the
 tools (and, in step 4, the MCP server) do not depend on the web app.
 
 Rules:

@@ -1,4 +1,4 @@
-"""Live answers through /api/ask (expansion plan build step 3). Offline: recorded USAspending responses."""
+"""Live answers through /api/ask (expansion plan section 7). Offline: recorded USAspending responses."""
 
 import json
 import re
@@ -208,7 +208,7 @@ def test_the_year_clarification_names_the_live_years(live_client):
     assert "extract" not in rep["clarification_question"]
 
 
-# ---------------------------------------------------------------- Astra step 3 review
+# ---------------------------------------------------------------- places and state codes
 
 def recorder_client(make_client, script=None):
     t = RecordedTransport(FIXTURES)
@@ -231,7 +231,7 @@ def timeout(_messages):
 @pytest.mark.parametrize("q", ["Compare DWSRF obligations in ca vs tx in FY2023", "Compare DWSRF obligations in CA vs TX in FY2023",
                                "Compare DWSRF obligations in ca versus tx in FY2023", "DWSRF obligations in ca vs. tx in fy2023"])
 def test_a_comparison_keeps_both_places_after_a_timeout(make_client, q):
-    """Finding 1: lowercase "vs" lost Texas and answered California alone."""
+    """Lowercase "vs" lost Texas and answered California alone."""
     c, h, t = recorder_client(make_client, [timeout])
     rep = ask(c, h, q)
     assert rep["mode"] == "offline" and rep["request_plan"]["operation"] == "compare_places"
@@ -240,7 +240,7 @@ def test_a_comparison_keeps_both_places_after_a_timeout(make_client, q):
 
 
 def test_a_model_plan_that_drops_the_comparison_is_never_fetched(make_client):
-    """Finding 1: a scripted `values` plan for Adam's comparison passed without a conflict."""
+    """A scripted `values` plan for Adam's comparison passed without a conflict."""
     c, h, t = recorder_client(make_client, [interp(states=["CA", "TX"], fiscal_years=[2023], operation="values",
                                                    geography_basis="recipient_location")])
     rep = ask(c, h, ADAM_Q)
@@ -261,7 +261,7 @@ def test_an_incomplete_comparison_asks_for_both_sides(make_client, q):
 @pytest.mark.parametrize("q", ["Navajo Nation DWSRF obligations FY2023?", "What were the DWSRF obligations FY2023 first half?"])
 @pytest.mark.parametrize("live", [True, False])
 def test_unrecognised_words_anywhere_never_get_a_total(make_client, q, live):
-    """Finding 2: a qualifier before the program, or after the year, produced the national total."""
+    """A qualifier before the program, or after the year, produced the national total."""
     c = make_client(live=live, scripts=[[timeout]])
     h = login(c)
     c.post("/api/invite", headers=h, json={"code": "test-invite"})
@@ -271,7 +271,7 @@ def test_unrecognised_words_anywhere_never_get_a_total(make_client, q, live):
 
 
 def test_paired_places_and_years_are_not_expanded(make_client):
-    """Finding 4, and re-review finding 2: declined (not clarified), and the next question starts fresh."""
+    """Declined (not clarified), and the next question starts fresh."""
     c, h, t = recorder_client(make_client)
     rep = ask(c, h, "DWSRF obligations in California in FY2022 and Texas in FY2023", use_model=False)
     assert rep["status"] == "unsupported" and t.calls == [] and "separate question" in rep["unsupported_reason"]
@@ -290,7 +290,7 @@ def test_every_place_for_every_year_is_expanded_only_when_asked(make_client):
 
 
 def test_the_lovable_example_trace_is_what_a_model_run_records(make_client):
-    """Astra step 3 review: the doc credited the model with the live tool calls. One model call; code fetches,
+    """The doc credited the model with the live tool calls. One model call; code fetches,
     through our MCP server (the default path, here in-process with recorded responses)."""
     from govtools.mcp_client import McpTools
     from govtools.mcp_server import build_server
@@ -308,12 +308,12 @@ def test_the_lovable_example_trace_is_what_a_model_run_records(make_client):
     assert set(rep) == set(doc)  # the example shows every field the API returns, and no other
 
 
-# ---------------------------------------------------------------- Astra step 3 re-review
+# ---------------------------------------------------------------- concurrency and request limits
 
 @pytest.mark.parametrize("q", ["CA DWSRF OBLIGATIONS IN FY2023?", "DWSRF obligations FY2023, ca",
                                "DWSRF obligations for FY2023 in ca"])
 def test_a_postal_code_anywhere_is_the_state_never_the_national_total(make_client, q):
-    """Re-review finding 1: the only acceptable California answer is the state amount."""
+    """The only acceptable California answer is the state amount."""
     c, h, t = recorder_client(make_client, [timeout])
     rep = ask(c, h, q)
     assert rep["mode"] == "offline" and rep["status"] == "answered" and sent(t) == [(["CA"], "2023")]
@@ -328,7 +328,7 @@ def test_a_spaced_quarter_is_declined(make_client):
 
 @pytest.mark.parametrize("q", ["Navajo Nation DWSRF obligations FY2023?", "What were the DWSRF obligations FY2023 first half?"])
 def test_a_model_plan_that_omits_a_qualifier_gets_no_total(make_client, q):
-    """Re-review finding 1: the whole-question check runs in model mode too."""
+    """The whole-question check runs in model mode too."""
     from tests.conftest import final, tool_call
     c, h, t = recorder_client(make_client, [interp(fiscal_years=[2023]), tool_call(years=[2023]), final("DONE")])
     rep = ask(c, h, q)
@@ -407,7 +407,7 @@ def test_every_report_has_the_fields_the_guide_lists(make_client, live_client):
     assert [bool(r["chart"] and r["chart"]["bars"]) for r in reports] == [True, False, False, True, False]
     assert reports[1]["chart"] == {"type": "bar", "x_label": "Fiscal year", "y_label": "Obligations (USD)", "bars": []}
     assert reports[4]["chart"] is None
-    # Astra guide review, finding 4: evidence_by is null when nothing was retrieved, absent in live reports.
+    # Evidence_by is null when nothing was retrieved, absent in live reports.
     assert [r.get("evidence_by", "absent") for r in reports] == ["code", None, None, "absent", "absent"]
     assert reports[3]["model_calls"] == 0 and reports[3]["trace"][0]["by"] == "code"  # same question as example 1
     assert "`null` when nothing was retrieved" in guide
@@ -431,7 +431,7 @@ def test_the_guide_points_the_topic_card_at_live_sources_and_has_no_build_labels
 
 
 def test_the_topic_card_never_calls_the_extract_verified(make_client, make_dataset, tmp_path):
-    """Astra guide review, finding 1: the check can be missing or for another file; the card says "Local extract"."""
+    """The check can be missing or for another file; the card says "Local extract"."""
     from app import data
     guide = guide_text()
     assert "**\"Local extract\"**" in guide and "verified totals" not in guide and "verified extract" not in guide
@@ -451,7 +451,7 @@ def test_the_topic_card_never_calls_the_extract_verified(make_client, make_datas
 
 
 def test_in_replay_the_card_offers_only_recorded_questions(live_client):
-    """Astra guide review, finding 2: with recorded responses, the offered questions answer and others decline."""
+    """With recorded responses, the offered questions answer and others decline."""
     c, h = live_client
     guide = guide_text()
     row = guide.split("| `enabled: true`, `replay: true` |")[1].split("|")[0]
@@ -465,7 +465,7 @@ def test_in_replay_the_card_offers_only_recorded_questions(live_client):
 
 
 def test_the_guide_reads_a_missing_report_kind_as_extract(make_client):
-    """Astra guide review, finding 3: the fallback is given at the first branching instruction."""
+    """The fallback is given at the first branching instruction."""
     guide = guide_text()
     first = guide.split("**Branch on `report_kind` first.**")[1].split("Fields every")[0]
     assert '`report.report_kind ?? "extract"`' in first

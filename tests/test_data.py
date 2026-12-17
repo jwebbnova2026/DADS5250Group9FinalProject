@@ -100,7 +100,7 @@ def test_check_that_disagrees_is_explained(make_dataset):
 
 
 def _real_with_check(tmp_path, **changes):
-    """The real extract with a doctored copy of its verification record (Astra review, P2)."""
+    """The real extract with a doctored copy of its verification record."""
     import json
     ver = json.loads(data.VERIFICATION.read_text(encoding="utf-8"))
     ver["years"]["2022"].update(changes)

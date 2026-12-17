@@ -46,7 +46,7 @@ CANDIDATES = Path(__file__).resolve().parents[1] / "data" / "candidate_topics.js
 # ---------------------------------------------------------------- programs
 #
 # Explicit Assistance Listing numbers and the two SRF abbreviations are resolved here, before
-# the model's choice is accepted (Astra step 2 review, finding 2). Program names shown to the
+# the model's choice is accepted. Program names shown to the
 # user come from this catalog, never from the model.
 
 def _candidate_topics() -> list[dict]:
@@ -89,7 +89,7 @@ def resolve_programs(text: str) -> dict:
     return {"listings": named, "ambiguous": ambiguous}
 
 
-# Programs the live tools can request (build step 3). Each has its own topic code.
+# Programs the live tools can request. Each has its own topic code.
 LIVE_TOPICS = {"dwsrf": "66.468", "cwsrf": "66.458"}
 
 
@@ -150,7 +150,7 @@ def find_places(question: str) -> tuple[list[str], list[str]]:
             t = re.sub(rf"\b{re.escape(name)}\b", " placename ", t)
             found.append(code)
     # A postal code that is not also a common word is a place wherever it stands ("CA DWSRF ...",
-    # "... FY2023, ca"), so it can never be read past (Astra step 3 re-review, finding 1).
+    # "... FY2023, ca"), so it can never be read past.
     found += [c.upper() for c in re.findall(r"\b([a-z]{2})\b", t) if c.upper() in POSTAL and c not in AMBIGUOUS_CODES]
     if not question.isupper():  # in an all-caps question, IN/OR/ME are ordinary words
         found += sorted(set(re.findall(r"\b([A-Z]{2})\b", question)) & (POSTAL - {"IN", "OR", "ME", "OK", "HI", "AS", "ID"}))
@@ -260,7 +260,7 @@ def find_operation(t: str, states: list[str], years: list[int]) -> str:
 # ---------------------------------------------------------------- filters (closed codes)
 #
 # The model reports other restrictions only as these codes, and the refusal text comes from here
-# (Astra step 2 review, finding 3). "To recipients in California" is a location, not a breakdown.
+#. "To recipients in California" is a location, not a breakdown.
 
 FILTERS = {
     "by_state": (r"\b(by state|per state|each state|which states?|state[- ]by[- ]state|all states)\b", "breakdown: by state"),
@@ -285,17 +285,17 @@ FILTERS = {
 
 def find_restrictions(question: str) -> list[str]:
     """Filter codes for the breakdowns and calculations the question names, plus "other" when a
-    qualifier phrase is left that nothing here recognises (Astra step 2 re-review, finding 1)."""
+    qualifier phrase is left that nothing here recognises."""
     t = re.sub(r"state revolving funds?", " ", question.lower())
     found = [code for code, (pattern, _) in FILTERS.items() if pattern and re.search(pattern, t)]
-    # One scope check for both modes (Astra step 3 re-review, finding 1): an unresolved qualifier phrase,
+    # One scope check for both modes: an unresolved qualifier phrase,
     # or any word outside the recognised lists, means the question may be narrower than any plan.
     if unresolved_qualifiers(question) or unknown_words(question):
         found.append("other")
     return found
 
 
-# Positive evidence (Astra step 2 re-review, finding 1): the extract answers only questions whose
+# Positive evidence: the extract answers only questions whose
 # qualifier phrases ("to ...", "for ...", "by ...", "in ...") are all recognised. Any other word in
 # such a phrase, such as a named recipient, makes the question narrower than a national total.
 KNOWN_WORDS = set("""
@@ -317,8 +317,7 @@ PHRASE_STOPS = {"were", "was", "is", "are", "be", "been", "did", "do", "does", "
                 "spent", "between", "during", "of"}
 
 
-# The offline reader answers only a question whose every word it recognises (Astra step 3 review,
-# finding 2): the program, measure, period, place and operation words above, plus ordinary question
+# The offline reader answers only a question whose every word it recognises: the program, measure, period, place and operation words above, plus ordinary question
 # words. Anything else ("Navajo Nation ...", "... first half") might narrow the question, so it is
 # declined rather than answered with a broader total. Digits (years, listings) are read elsewhere.
 QUESTION_WORDS = set("""
@@ -534,8 +533,7 @@ def check_plan(interp: Interpretation, question: str) -> tuple[Interpretation, l
     if f["basis"] != "unspecified" and interp.geography_basis != f["basis"]:
         conflicts.append(f"location basis: question says {f['basis']}, plan says {interp.geography_basis}")
         update["geography_basis"] = f["basis"]
-    # The operation is read from the question's own wording and places/years (Astra step 3 review,
-    # finding 1): a plan that drops an explicit comparison, or invents one, is a conflict.
+    # The operation is read from the question's own wording and places/years: a plan that drops an explicit comparison, or invents one, is a conflict.
     expected = find_operation(question.lower(), f["states"], f["years"])
     if interp.operation != expected:
         conflicts.append(f"operation: question reads as {expected}, plan says {interp.operation}")
@@ -646,7 +644,7 @@ def decide(i: Interpretation, coverage: tuple[int, ...], other_name: str | None 
            conflicts: list[str] = (), live_on: bool = False, question: str = "") -> Decision:
     """Python's rules. Every message is written here; the model's plan only selects among them.
 
-    live_on: the live tools may answer (build step 3). Then states, the CWSRF and fiscal years from
+    live_on: the live tools may answer. Then states, the CWSRF and fiscal years from
     FY2008 to the last complete year can be requested; without them only the extract answers.
     """
     labels = [f"FY{y}" for y in coverage]
@@ -697,14 +695,14 @@ def decide(i: Interpretation, coverage: tuple[int, ...], other_name: str | None 
         return ask("unclear_year_basis" if i.fiscal_years else "missing_year")
     if conflicts:
         return ask("conflict")
-    # A comparison or combined total needs every operand before anything is fetched (Astra step 3 review).
+    # A comparison or combined total needs every operand before anything is fetched.
     stated = explicit_operation(question.lower()) if question else None
     if stated == "compare" and i.operation not in ("compare_places", "compare_years"):
         return ask("incomplete_comparison")
     if stated == "combined" and i.operation != "combined":
         return ask("incomplete_combination")
     if len(set(i.states)) > 1 and len(set(i.fiscal_years)) > 1 and question and places_interleaved(question):
-        # Declined rather than clarified, so the next question starts fresh (Astra step 3 re-review, finding 2).
+        # Declined rather than clarified, so the next question starts fresh.
         return Decision("unsupported", message=(
             "This question pairs each place with its own fiscal year, but one question can ask only for the same "
             "fiscal years for every place. Please ask about each place and year as a separate question."))
@@ -727,7 +725,7 @@ class ScopeNotPreserved(ValueError):
 
 
 def requested_plan(i: Interpretation) -> live.RequestPlan:
-    """The interpretation as a request plan, in the schema live reports use (Astra step 2 review, finding 4).
+    """The interpretation as a request plan, in the schema live reports use.
 
     A plan is made only when it keeps the whole requested scope: anything it could not carry
     (another program, outlays, calendar years, quarters, months, other filters) refuses.

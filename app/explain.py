@@ -1,11 +1,11 @@
-"""Grounded explanations (expansion plan sections 8 and 32 to 35): code states the facts and quotes the
+"""Grounded explanations (expansion plan section 8): code states the facts and quotes the
 agency; the model chooses what is relevant and adds a labelled interpretation, which code and a
 second model call check.
 
 A "why" or "explain" request gets one extra step after the report's figures are validated and
 before it is saved.
 
-Rules (read these before changing anything; section 33 says why each exists):
+Rules (read these before changing anything; section 8 says why each exists):
 - Figures are code's. The model picks which facts to discuss (fact IDs such as O1, 1, or
   "change" for the comparison); code writes each as a complete sentence with its amount, year,
   citation markers (both operands for a comparison) and its verification or cross-check status.
@@ -13,7 +13,7 @@ Rules (read these before changing anything; section 33 says why each exists):
 - Agency statements are the agency's words. The model picks excerpt IDs; code quotes each
   selected excerpt in full with its agency, page title and retrieval date. The model does not
   summarise or paraphrase the agency.
-- Interpretation is the model's, labelled as such, and checked twice (sections 35 and 36). First by
+- Interpretation is the model's, labelled as such, and checked twice. First by
   code (paragraph_problems), for what code can decide exactly: it cites selected facts or excerpts;
   no digit, currency, percent or amount word, marker, link or claim that the data was verified; no
   place or program outside the report unless a cited excerpt names it; and causal wording only as
@@ -240,7 +240,7 @@ BASELINE = re.compile(r"(?:\bthan|\bcompared (?:with|to)|\bin comparison (?:with
 
 
 # A size of change the request states ("double", "by 50%", "sharply"). Code does not judge whether
-# it fits the figures, so the request gets a code question instead (Astra review 3, finding 1).
+# it fits the figures, so the request gets a code question instead.
 STATED_SIZE = re.compile(r"\b(hundreds?|thousands?|millions?|billions?|trillions?|half|halved|halving|double[sd]?|"
                          r"doubling|triple[sd]?|tripling|quadrupl\w*|twice|thrice)\b|\d\s*(%|percent)|\$\s*\d|"
                          r"\b(sharp\w*|dramatic\w*|slight\w*|modest\w*|"
@@ -285,12 +285,12 @@ def _subject(mentions: list[tuple[int, object]], text: str, pair: list) -> objec
 
 def premise_check(text: str, facts: Facts, request_type: str = "why") -> str | None:
     """For the request's own words: "true", "false", "unclear", or None when no direction is claimed.
-    Run for "why" and "explain" requests alike (Astra review 4, finding 1).
+    Run for "why" and "explain" requests alike.
 
     "unclear" (answered with a code question, never a model call): both directions, a negated claim
     ("why was Texas not higher"), a higher/lower claim whose subject cannot be told apart from its
-    baseline (Astra re-review, finding 3), or a size of change or year order that code cannot check
-    (premise_reason; Astra review 3, finding 1). An explain request that names no subject ("explain
+    baseline, or a size of change or year order that code cannot check
+    (premise_reason). An explain request that names no subject ("explain
     the higher figure") claims nothing to check, and there "more" and "less" count only before "than"
     ("in more detail" is about style)."""
     text = _straight(text)
@@ -391,7 +391,7 @@ def paragraph_problems(p: dict, facts: Facts, excerpts: dict[str, dict],
 
 def cause_problems(text: str, facts: Facts, cited: list[dict]) -> list[str]:
     """Causal wording: as fact only with an approved passage; otherwise only as a possible factor
-    ("may have contributed"), in a paragraph that cites the excerpt describing it (section 36)."""
+    ("may have contributed"), in a paragraph that cites the excerpt describing it."""
     if any(approved_reason(x, facts) for x in cited):
         return []
     found = []
@@ -490,14 +490,14 @@ def verdict_problems(candidates: list[tuple[int, dict]], verdicts: list, facts: 
         causes[n] = "none"
         for k, sentence in enumerate(sentences(p["text"]), start=1):
             rows = by_id.get(f"P{n}S{k}", [])
-            if len(rows) != 1:  # none, or conflicting verdicts in either order (Astra review 3, finding 3)
+            if len(rows) != 1:  # none, or conflicting verdicts in either order
                 found.append("checker_no_verdict" if not rows else "checker_duplicate_verdict")
                 continue
             v = rows[0]
             if v["verdict"] != "supported":
                 found.append(f"checker_{v['verdict']}")
             # One quotation from each passage the sentence draws on, separated by "|"; each must lie
-            # within a single cited source (Astra review 3, finding 2).
+            # within a single cited source.
             quotes = _quotes(v["evidence"])
             kinds = [{kind for kind, src in sources if q in src} if len(q.split()) >= 2 else set() for q in quotes]
             if v["verdict"] == "supported" and not all(kinds):
@@ -563,7 +563,7 @@ def _limits(request_type: str, facts: Facts, cause_supported: bool, possible: bo
         "Obligations are commitments to pay, recorded when a grant is awarded or amended. They are not payments "
         "(outlays), and they do not show what the money achieved.")}]
     # The cause warning: every why request without an approved reason, and any request whose shown
-    # paragraph names a possible factor (Astra review 4, finding 2).
+    # paragraph names a possible factor.
     if (request_type == "why" or possible) and not cause_supported:
         what = {"change": "why these obligations changed between these years",
                 "places": "why these obligations differ between these places"}.get(facts.topic, "why these obligations are what they are")

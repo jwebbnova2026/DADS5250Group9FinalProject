@@ -119,7 +119,7 @@ def test_default_model_and_limits(monkeypatch):
 
 
 def test_the_mode_comparison_uses_the_apps_model_and_cap(monkeypatch, capsys):
-    """Astra model-and-limits review, P1: scripts/compare_modes.py reads Settings.from_env, no network."""
+    """Scripts/compare_modes.py reads Settings.from_env, no network."""
     from scripts import compare_modes
     no_local_env(monkeypatch)
     assert compare_modes.model_config() == ("gpt-5.4", 25)
@@ -194,7 +194,7 @@ def test_browser_preflight_from_lovable_to_localhost_is_allowed(make_client):
 
 
 def test_old_report_does_not_open_a_changed_extract(make_client, make_dataset):
-    """Astra review P2: a replacement transaction ID with the same amount must not pass as the cited row."""
+    """A replacement transaction ID with the same amount must not pass as the cited row."""
     from tests.conftest import row
     original = make_dataset([row("ORIGINAL-KEY", "2022-03-01", "100.00")])
     c1 = make_client(dataset=original)
@@ -231,7 +231,7 @@ import pytest  # noqa: E402
                                "In ca what were DWSRF obligations for FY2023?",
                                "DWSRF obligations in wa in FY2023?"])
 def test_timeouts_never_turn_a_state_question_into_a_national_answer(make_client, q):
-    """Astra step 2 review, finding 1."""
+    """A model timeout falls back to the offline reader, which keeps the state or asks; never national."""
     def timeout(_messages):
         raise TimeoutError("simulated model timeout")
 
@@ -251,7 +251,7 @@ def test_the_national_question_in_capitals_is_still_answered(make_client):
 
 
 def test_a_model_claim_never_reaches_the_refusal_or_trace(make_client):
-    """Astra step 2 review, finding 3: the model's filter list is closed codes only."""
+    """The model's filter list is closed codes only."""
     claim = "California received the most funding at $9,999."
     c = make_client(scripts=[[interp(fiscal_years=[2023], unsupported_filters=[claim])]])
     h = login(c)
@@ -265,7 +265,7 @@ def test_a_model_claim_never_reaches_the_refusal_or_trace(make_client):
 @pytest.mark.parametrize("q", ["DWSRF obligations to the Navajo Nation in FY2023?", "DWSRF obligations Jan. of FY2023?",
                                "DWSRF obligations by award in FY2023?"])
 def test_timeouts_never_answer_an_unrecognised_qualifier_nationally(make_client, q):
-    """Astra step 2 re-review, finding 1."""
+    """A qualifier the reader cannot apply is clarified, never dropped for the national total."""
     def timeout(_messages):
         raise TimeoutError("simulated model timeout")
 
@@ -279,7 +279,7 @@ def test_timeouts_never_answer_an_unrecognised_qualifier_nationally(make_client,
 
 
 def test_unvalidated_tool_arguments_never_reach_the_trace(make_client):
-    """Astra step 2 re-review, finding 4."""
+    """Tool arguments that fail validation are not copied into the saved trace."""
     import json
     claim = "Obligations were $9,999,999 according to EPA."
     noted = {"content": None, "tool_calls": [{"id": "c1", "name": "get_fiscal_year_totals",
@@ -303,7 +303,7 @@ def test_unvalidated_tool_arguments_never_reach_the_trace(make_client):
 @pytest.mark.parametrize("env,expected", [({"OPENAI_MODEL": "", "MAX_MODEL_CALLS_PER_RUN": ""}, ("gpt-5.4", 25)),
                                           ({"OPENAI_MODEL": "gpt-5.4-mini", "MAX_MODEL_CALLS_PER_RUN": "4"}, ("gpt-5.4-mini", 4))])
 def test_the_optional_live_checks_use_the_apps_settings(monkeypatch, env, expected):
-    """Astra model-and-limits re-review, P2: the live checks' bodies run offline here with a fake client."""
+    """The live checks' bodies run offline here with a fake client."""
     from tests import test_live
     from tests.conftest import FakeModel, interp, tool_call
     no_local_env(monkeypatch)

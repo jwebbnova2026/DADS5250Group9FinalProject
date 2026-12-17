@@ -1,4 +1,4 @@
-"""Live report contract (expansion plan build step 1): saved evidence, citations, report_kind.
+"""Live report contract (expansion plan sections 3-6): saved evidence, citations, report_kind.
 
 The California and Texas evidence is real USAspending responses recorded on 2026-12-16
 (tests/fixtures/usaspending). Responses built inside a test are marked synthetic and use
@@ -326,7 +326,7 @@ def test_the_over_time_guide_example_is_what_the_code_builds():
 
 
 def test_an_answer_varying_place_and_year_has_no_chart_and_the_guide_says_so():
-    """Astra display-fields review, finding 1: an answered live report can have chart: null."""
+    """An answered live report can have chart: null."""
     ds = data.default_dataset()
     scopes = [scope([st], fy, "place_of_performance") for st in ("CA", "TX") for fy in (2020, 2021)]
     ev = [(s, synthetic(s, f"C{n}", f"{n}0.00")) for n, s in enumerate(scopes, start=1)]
@@ -340,7 +340,7 @@ def test_an_answer_varying_place_and_year_has_no_chart_and_the_guide_says_so():
 
 
 def test_equal_amounts_give_a_zero_difference():
-    """Astra display-fields review, finding 2: the difference is absolute and zero when equal."""
+    """The difference is absolute and zero when equal."""
     ds = data.default_dataset()
     a, b = scope(["ND"], 2022, "place_of_performance"), scope(["ND"], 2023, "place_of_performance")
     nd, sd = scope(["ND"], 2023, "place_of_performance"), scope(["SD"], 2023, "place_of_performance")
@@ -369,10 +369,10 @@ def test_scopes_this_version_cannot_fetch_are_declined_not_broadened():
     assert build_live_report(QUESTION, same, [], ds)[0]["status"] == "unsupported"
 
 
-# ---------------------------------------------------------------- regressions from Astra's step 1 review
+# ---------------------------------------------------------------- regressions
 
 def test_concurrent_asks_each_save_one_complete_report(make_client):
-    """Finding 1: one SQLite connection is shared by every request, so access must be serialised."""
+    """One SQLite connection is shared by every request, so access must be serialised."""
     import threading
     c = make_client()
     h = login(c)
@@ -420,7 +420,7 @@ def test_a_failed_evidence_insert_rolls_back_only_that_report_and_retry_links_wo
 
 
 def test_duplicate_incoming_citation_ids_are_renumbered_once_per_report():
-    """Finding 4: the builder assigns citation IDs, so two inputs both called C1 cannot collide."""
+    """The builder assigns citation IDs, so two inputs both called C1 cannot collide."""
     plan = RequestPlan(operation="compare_places", required_scopes=[scope(["CA"]), scope(["TX"])])
     ev = [(scope(["CA"]), recorded("ca", "C1")), (scope(["TX"]), recorded("tx", "C1"))]
     report, saved = build_live_report(QUESTION, plan, ev, data.default_dataset())
@@ -429,7 +429,7 @@ def test_duplicate_incoming_citation_ids_are_renumbered_once_per_report():
 
 
 def test_a_list_of_values_labels_each_figure_with_its_own_scope():
-    """Finding 2: `values` across years or programs must not reuse the first scope's labels."""
+    """`values` across years or programs must not reuse the first scope's labels."""
     ds = data.default_dataset()
     a, b = scope(["CA"], 2022, "place_of_performance"), scope(["CA"], 2023, "place_of_performance")
     report, _ = build_live_report("CA by year", RequestPlan(operation="values", required_scopes=[a, b]),
@@ -448,7 +448,7 @@ def test_a_list_of_values_labels_each_figure_with_its_own_scope():
 
 
 def test_metadata_that_does_not_match_the_scope_is_never_matched():
-    """Finding 3: same dollars, wrong program name, grouping, level, endpoint or period: never accepted."""
+    """Same dollars, wrong program name, grouping, level, endpoint or period: never accepted."""
     ds = data.default_dataset()
     plan = RequestPlan(operation="values", required_scopes=[scope(["CA"])])
     wrong_name = Scope(program=Program(assistance_listings=["66.468"], name="Clean Water State Revolving Fund"),
@@ -475,7 +475,7 @@ def test_metadata_that_does_not_match_the_scope_is_never_matched():
             Period(fiscal_year=2023, **bad)
 
 
-# ---------------------------------------------------------------- Astra step 1 re-review follow-ups
+# ---------------------------------------------------------------- more regressions
 
 def test_state_codes_are_normalised_known_and_distinct():
     import pytest
@@ -511,7 +511,7 @@ def test_malformed_amounts_are_refused_and_real_zero_or_negative_kept():
 
 
 def test_the_guide_badge_does_not_say_live_for_a_recording():
-    """Step 4 review 3: `check.status` names the cross-check only; `replayed` alone says recording or not."""
+    """`check.status` names the cross-check only; `replayed` alone says recording or not."""
     text = (ROOT / "docs" / "API_FOR_LOVABLE.md").read_text(encoding="utf-8")
     assert '| `not_checked` | "Not cross-checked" |' in text and "live, not cross-checked" not in text
     assert '"Saved USAspending response"' in text and "`replayed: null`" in text

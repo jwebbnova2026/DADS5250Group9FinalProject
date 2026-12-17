@@ -1,4 +1,4 @@
-"""Input guardrails (expansion plan section 10, build step 5): cleaning, topic gate, moderation,
+"""Input guardrails (expansion plan section 10): cleaning, topic gate, moderation,
 attempt limits and refusal logging. Offline: the model and the moderation endpoint are fakes."""
 
 import json
@@ -206,7 +206,7 @@ def test_the_topic_route_lists_the_guardrails(make_client):
     assert make_client(key="").get("/api/topic").json()["guardrails"]["moderation"] is False
 
 
-# ---------------------------------------------------------------- step 5 review (section 28)
+# ---------------------------------------------------------------- moderation sees what the model sees
 
 def flags(phrase, seen):
     """A moderator that flags any text containing `phrase` and records what it was shown."""
@@ -224,7 +224,7 @@ def no_completion(calls):
 
 
 def test_a_reply_is_moderated_together_with_the_question_it_answers(make_client):
-    """Finding 1: the earlier question, asked offline, reaches the model inside the reply's prompt."""
+    """The earlier question, asked offline, reaches the model inside the reply's prompt."""
     seen, calls = [], []
     c, h = invited(make_client, runs_per_day=1, moderation=flags("drinking water", seen),
                    scripts=[[no_completion(calls)]])
@@ -258,7 +258,7 @@ def test_a_clean_reply_sends_the_moderated_exchange_to_the_model(make_client):
 
 @pytest.mark.parametrize("runs_per_day,used", [(0, 0), (1, 1)])
 def test_no_text_goes_to_openai_when_the_daily_budget_is_off_or_used(make_client, runs_per_day, used):
-    """Finding 2: the remaining allowance is checked before the client is made or moderation runs."""
+    """The remaining allowance is checked before the client is made or moderation runs."""
     seen = []
     c, h = invited(make_client, runs_per_day=runs_per_day, moderation=flags("nothing", seen), scripts=[MODEL_RUN])
     if used:
@@ -271,7 +271,7 @@ def test_no_text_goes_to_openai_when_the_daily_budget_is_off_or_used(make_client
 
 @pytest.mark.parametrize("result", [{"flagged": None}, {}, {"flagged": "false"}, {"flagged": 0}, None])
 def test_an_inconclusive_moderation_result_is_not_a_clearance(make_client, result):
-    """Finding 3: only an explicit boolean counts; anything else is answered offline, with no run spent."""
+    """Only an explicit boolean counts; anything else is answered offline, with no run spent."""
     calls = []
     c, h = invited(make_client, moderation=lambda text: result, scripts=[[no_completion(calls)]])
     rep = ask(c, h, REF_Q).json()
@@ -322,7 +322,7 @@ def test_the_sdk_passes_a_missing_or_null_flag_through_as_inconclusive(flagged):
 
 @pytest.mark.parametrize("question", ["", "​​", "x" * 5001])
 def test_validation_errors_carry_a_readable_message(make_client, question):
-    """Finding 4: a 422's `detail` is a list; the guide tells Adam to show detail[0].msg."""
+    """A 422's `detail` is a list; the guide tells Adam to show detail[0].msg."""
     c = make_client(key="")
     r = ask(c, login(c), question)
     assert r.status_code == 422 and isinstance(r.json()["detail"], list) and isinstance(r.json()["detail"][0]["msg"], str)
@@ -339,7 +339,7 @@ def test_a_cross_origin_client_can_read_retry_after(make_client):
 
 
 def test_refusals_are_logged_under_the_plain_server_start():
-    """Finding 5: with no logging set up by the host (as with `uvicorn ... --factory`), a refusal
+    """With no logging set up by the host (as with `uvicorn ... --factory`), a refusal
     still reaches stderr, without the question or the password."""
     import subprocess
     import sys
@@ -361,7 +361,7 @@ c.post("/api/ask", headers={"Authorization": "Bearer " + t}, json={"question": "
 
 
 def test_the_guide_gives_the_current_question_limit():
-    """Astra model-and-limits review, P2: Adam's guide must not say 500, and points to /api/topic."""
+    """Adam's guide must not say 500, and points to /api/topic."""
     from pathlib import Path
     from app.main import MAX_QUESTION_CHARS
     guide = " ".join((Path(__file__).resolve().parents[1] / "docs" / "API_FOR_LOVABLE.md").read_text(encoding="utf-8").split())

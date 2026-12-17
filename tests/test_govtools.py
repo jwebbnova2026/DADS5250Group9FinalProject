@@ -1,4 +1,4 @@
-"""govtools guardrails and the obligations tool (expansion plan section 7, build step 3). Offline."""
+"""govtools guardrails and the obligations tool (expansion plan section 7). Offline."""
 
 import http.server
 import json
@@ -47,7 +47,7 @@ def test_recorded_california_response_is_replayed_byte_for_byte():
 
 
 def test_the_second_program_is_a_real_recording():
-    """Build step 3: one recorded obligations request for a second program (the CWSRF, 66.458)."""
+    """One recorded obligations request for a second program (the CWSRF, 66.458)."""
     ev = get_obligations(scope("66.458"), Fetcher(RecordedTransport(FIXTURES)), "C1")
     assert ev.sha256 == CWSRF_SHA
     assert ev.request_body == {"group": "fiscal_year", "filters": {"program_numbers": ["66.458"], "time_period": [
