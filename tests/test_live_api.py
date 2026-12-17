@@ -1,6 +1,7 @@
 """Live answers through /api/ask (expansion plan build step 3). Offline: recorded USAspending responses."""
 
 import json
+import re
 
 import pytest
 
@@ -304,6 +305,7 @@ def test_the_lovable_example_trace_is_what_a_model_run_records(make_client):
     ours = [dict(x, interpretation="...") if "interpretation" in x else x for x in rep["trace"]]
     assert ours == doc["trace"] and rep["model_calls"] == doc["model_calls"] == 1
     assert rep["mode"] == doc["mode"] == "model"
+    assert set(rep) == set(doc)  # the example shows every field the API returns, and no other
 
 
 # ---------------------------------------------------------------- Astra step 3 re-review
@@ -362,3 +364,61 @@ def test_a_failed_cross_check_shows_no_remaining_figure(make_client):
     assert rep["status"] == "unsupported" and rep["chart"] is None and rep["comparison"] is None
     assert [o["check"]["status"] for o in rep["observations"]] == ["matched", "mismatch"]
     assert no_figures(rep["unsupported_reason"])
+
+
+# ---------------------------------------------------------------- guide review (2026-12-17)
+
+def guide_text() -> str:
+    from tests.test_live_reports import ROOT
+    return " ".join((ROOT / "docs" / "API_FOR_LOVABLE.md").read_text(encoding="utf-8").split())
+
+
+def test_the_extract_example_shows_every_field_the_api_returns(live_client):
+    from tests.test_live_reports import ROOT
+    c, h = live_client
+    rep = ask(c, h, "How much did the federal government obligate for the Drinking Water State Revolving Fund in "
+              "FY2022 and FY2023?", use_model=False)
+    text = (ROOT / "docs" / "API_FOR_LOVABLE.md").read_text(encoding="utf-8")
+    section = text.split("## One working example: an extract report")[1].split("\n## ")[0]
+    block = next(b for b in re.findall(r"```http\n(.*?)```", section, re.S) if b.startswith("POST /api/ask"))
+    doc = json.loads(block[block.index("\n200\n{") + 5:])
+    assert rep["report_kind"] == doc["report_kind"] == "extract"
+    assert set(rep) == set(doc)
+    assert rep["answer"] == doc["answer"] and rep["chart"] == doc["chart"]
+
+
+def test_every_report_has_the_fields_the_guide_lists(make_client, live_client):
+    c, h = live_client
+    guide = guide_text()
+    listed = re.findall(r"`(\w+)`", guide.split("Fields every report has:")[1].split(". ")[0])
+    assert "report_kind" in listed and "chart" in listed and len(listed) == 16
+    failing = make_client(live=True, transport=FailsOn("TX"))
+    fh = login(failing)
+    reports = [ask(c, h, "How much did the federal government obligate for the Drinking Water State Revolving Fund "
+                   "in FY2022 and FY2023?", use_model=False),     # extract, answered
+               ask(c, h, "How much did we spend on drinking water in 2022?", use_model=False),  # needs clarification
+               ask(c, h, "Write me a poem"),                       # topic gate
+               ask(c, h, ADAM_Q, use_model=False),                 # live, answered
+               ask(failing, fh, ADAM_Q, use_model=False)]          # live, a request failed
+    assert [r["report_kind"] for r in reports] == ["extract", "extract", "extract", "live", "live"]
+    for r in reports:
+        assert set(listed) <= set(r), set(listed) - set(r)
+    # The chart rule: draw only a non-null chart with bars.
+    assert [bool(r["chart"] and r["chart"]["bars"]) for r in reports] == [True, False, False, True, False]
+    assert reports[1]["chart"] == {"type": "bar", "x_label": "Fiscal year", "y_label": "Obligations (USD)", "bars": []}
+    assert reports[4]["chart"] is None
+
+
+def test_the_guide_points_the_topic_card_at_live_sources_and_has_no_build_labels(live_client):
+    c, _ = live_client
+    topic = c.get("/api/topic").json()
+    guide = guide_text()
+    for key in ("programs", "first_fiscal_year", "last_fiscal_year", "enabled"):
+        assert key in topic["live_sources"]
+        assert f"`live_sources.{key}`" in guide or f"`{key}`" in guide
+    assert set(topic) == {"name", "reference_question", "source", "live_sources", "guardrails"}
+    assert '`GET /api/topic` → `{"name","reference_question","source":{...},"live_sources":{...},"guardrails":{...}}`' in guide
+    assert "Branch on `report_kind` first." in guide
+    assert "Draw a chart only when `chart` is non-null and `chart.bars` is non-empty." in guide
+    for stale in ("branch `expand-capabilities`", "build step", "5–20 s"):
+        assert stale not in guide, stale
