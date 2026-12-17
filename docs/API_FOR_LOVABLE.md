@@ -9,7 +9,7 @@ Owner of the frontend: Adam. Owner of the backend: John. The backend runs on the
 - Errors come back as `{"detail": "..."}` with 401 (not signed in), 403 (bad invite code), 404 (not found, including another account's report), 409 (an old report's source extract has since changed) or 429 (too many failed sign-in or invite attempts; the `Retry-After` header, readable from the browser, gives the seconds to wait). Show `detail` to the user.
 - **Validation errors (422) are different:** `detail` is a list, such as `{"detail": [{"loc": ["body", "question"], "msg": "Value error, the question is empty once control and invisible characters are removed", ...}]}`. They are sent for an empty question, one made only of invisible or control characters, and one over 5000 characters. Show `detail[0].msg`. For the input limit and a character counter, read `GET /api/topic` → `guardrails.max_question_chars` (5000) rather than hard-coding a number. A frontend can branch on `typeof detail === "string"`.
 
-## Guardrails (branch `expand-capabilities`, build step 5)
+## Guardrails
 
 These run before the model, the daily model budget or any government tool. The frontend needs nothing new except to show the results.
 - **Cleaning.** Invisible and control characters are removed from the question, and the cleaned text is what the report's `question` shows. A question that is empty afterwards gets a 422.
@@ -26,29 +26,45 @@ These run before the model, the daily model budget or any government tool. The f
 | Sign in | `POST /api/login` `{"username","password"}` → `{"token","username","invited"}` | Demo accounts: `researcher_a` / `demo-pass-a`, `researcher_b` / `demo-pass-b` (fictitious, set in `.env`). |
 | Header / account | `GET /api/me` → `{"username","invited","model_configured","model_runs_left_today","max_model_calls_per_run"}` | `model_runs_left_today` is `null` when there is no daily limit (the default); show "Model runs left today" only when it is a number. |
 | Invite | `POST /api/invite` `{"code"}` → `{"invited": true}` | Unlocks paid model runs for that account. |
-| Topic card | `GET /api/topic` → `{"name","reference_question","source":{...}}` (no sign-in needed) | Show the program name, coverage and retrieval date. Pre-fill the question box with `reference_question`. |
-| Ask | `POST /api/ask` `{"question", "follow_up_to"?: report_id, "use_model"?: true}` → report | See "Report" below. May take 5–20 s in model mode, so show a spinner. |
+| Topic card | `GET /api/topic` → `{"name","reference_question","source":{...},"live_sources":{...},"guardrails":{...}}` (no sign-in needed) | See "Topic card" below. Pre-fill the question box with `reference_question`. |
+| Ask | `POST /api/ask` `{"question", "follow_up_to"?: report_id, "use_model"?: true}` → report | See "Report" below. Show a spinner. A model answer or a live answer can take from a few seconds to over a minute: each model call may take up to 60 s, and a live answer makes up to 6 USAspending requests of up to 20 s each. Do not time the request out early. |
 | History | `GET /api/reports` → `{"reports":[{"report_id","created_at","question","status"}]}` | Only the signed-in account's reports. |
-| Open old report | `GET /api/reports/{report_id}` → report, plus `source_current` | If `source_current` is false, the data file changed after this report was made: show a notice and offer "Ask again". Its year details return 409. |
+| Open old report | `GET /api/reports/{report_id}` → report | An extract report carries `source_current` (always true on the first answer, rechecked when reopened). If it is false, the data file changed after this report was made: show a notice and offer "Ask again". Its year details return 409. Live reports have no `source_current`. |
 | Verify a year | `GET /api/reports/{report_id}/years/{fiscal_year}` → year detail | Call when the user clicks a bar or a citation. Path is given in `citations[].detail_path`. |
 | Sign out | `POST /api/logout` | |
 
+### Topic card
+
+Use `live_sources` to say what can be asked. There are three states:
+
+| `live_sources` | What the card says |
+|---|---|
+| `enabled: false` | Only the local extract can answer: nationwide DWSRF for `source.fiscal_years`. |
+| `enabled: true`, `replay: true` | Live figures come from **recorded responses only**. Offer the recorded questions: "Compare DWSRF obligations to recipients in California and Texas in FY2023." and "What were Clean Water State Revolving Fund obligations in FY2023?". Other states and years are declined in this mode. |
+| `enabled: true`, `replay: false` | The programs in `live_sources.programs` (DWSRF and CWSRF), fiscal years `live_sources.first_fiscal_year` to `live_sources.last_fiscal_year`, nationwide or by state. |
+
+In every state, show the extract as **"Local extract"**: `name`, `source.fiscal_years` and `source.retrieved_at_utc`. Do not call the extract "verified" on the card. "Verified" belongs only on a year whose `years[].verified` is true in a report, because the independent check can be missing or recorded for another file. When reopening history, use each saved report's own `replayed` flag, not the current `live_sources.replay`.
+
 ## Report (`POST /api/ask` response)
 
-Branch on `status`:
+**Branch on `report_kind` first.** Every new report from `POST /api/ask` has `report_kind`: `"extract"` or `"live"`. A saved report from before `report_kind` existed has no such field and is an extract report, so read it as `report.report_kind ?? "extract"`. This section, "Year detail" and the first working example describe **extract** reports. Live reports differ in their citations, chart bars and drill-down: see "Live reports" below. Fields every new report from `POST /api/ask` has: `report_id`, `report_kind`, `created_at`, `question` (the cleaned question), `combined_question` (with the earlier question, for a reply to a clarification), `follows_up`, `status`, `answer`, `clarification_question`, `unsupported_reason`, `mode`, `mode_note`, `chart`, `citations`, `trace`, `model_calls`.
+
+**Draw a chart only when `chart` is non-null and `chart.bars` is non-empty.** An extract report that is not answered has a `chart` with no bars. A live report that is not answered, and some answered live reports, have `chart: null`.
+
+Then branch on `status` (extract reports):
 - `"answered"`: show `answer` (it contains `[1]`, `[2]` markers that match `citations[].id`), the chart from `chart.bars` (in a live report `chart` can be `null` even when answered; see "Chart bar fields"), and the citations list. Clicking bar *or* citation calls `detail_path`.
 - `"needs_clarification"`: show `clarification_question` and a reply box. Send the reply as a new `POST /api/ask` with `follow_up_to` set to this `report_id`.
-- `"unsupported"`: show `unsupported_reason`. There is no chart.
+- `"unsupported"`: show `unsupported_reason`. There are no figures, so no chart.
 
-Also show `mode_note` in small text: whether the model or the free offline interpreter answered, and why. `trace` is a "How this answer was produced" panel for the demo: interpretation JSON, plan check, and tool calls. `evidence_by` is `"model"` when the model's own tool calls retrieved every year, otherwise `"code"`. If `tool_fallback` is true, show a small "tool fallback" tag. Render it collapsed, as formatted JSON.
+Also show `mode_note` in small text: whether the model or the free offline interpreter answered, and why. `trace` is a "How this answer was produced" panel for the demo: interpretation JSON, plan check, and tool calls. Render `trace` collapsed, as formatted JSON. Extract reports also have `evidence_by`: `"model"` when the model's own tool calls retrieved every year, `"code"` when code retrieved them, and `null` when nothing was retrieved (a clarification or a refusal). Show who retrieved the evidence only when `evidence_by` is `"model"` or `"code"`; show nothing for `null` or a missing field. If `tool_fallback` is true, show a small "tool fallback" tag. Live reports have neither field.
 
-Each bar has `verified`. Mark verified bars with ✓ and say "verified against USAspending"; for an unverified bar, show `years[].verification_note`.
+Each extract bar has `verified`. Mark verified bars with ✓ and say "verified against USAspending"; for an unverified bar, show `years[].verification_note`.
 
 ## Year detail (`GET .../years/{fy}`)
 
 Show: `reported_total_display`, `rows_sum_display`, a green "reconciles" badge if `reconciles` is true (red otherwise), `verification_note`, `negative_rows`, any `problems`, and a table of `rows` with columns `action_date`, `transaction_key` (link to `award_url`), `recipient`, `state`, `modification`, `obligation` (string with sign, so negative values are deobligations; colour them red). FY2022 has 203 rows and FY2023 has 378, so a scrollable table or pagination in the UI is fine.
 
-## One working example (recorded from the running backend, 2026-12-15; answer and note wording updated after the review fixes)
+## One working example: an extract report (recorded from the running backend, 2026-12-15; wording and fields updated since)
 
 ```http
 POST /api/login
@@ -65,6 +81,11 @@ Authorization: Bearer 6q9w...Uff8
 200
 {
   "report_id": "ec0b491c82c14d4e",
+  "report_kind": "extract",
+  "created_at": "2026-12-15T21:04:37+00:00",
+  "question": "How much did the federal government obligate for the Drinking Water State Revolving Fund in FY2022 and FY2023?",
+  "combined_question": "How much did the federal government obligate for the Drinking Water State Revolving Fund in FY2022 and FY2023?",
+  "follows_up": null,
   "status": "answered",
   "answer": "Federal obligations for the Drinking Water State Revolving Fund (DWSRF), Assistance Listing 66.468, were $3,139,360,952.00 in FY2022 [1] and $5,733,901,617.00 in FY2023 [2]. The change was +$2,594,540,665.00 (+82.6%) from FY2022 to FY2023. Totals are net of deobligations (negative transactions), which are included.",
   "clarification_question": null,
@@ -91,6 +112,7 @@ Authorization: Bearer 6q9w...Uff8
   "source": {"publisher": "USAspending.gov (U.S. Department of the Treasury)", "assistance_listing": "66.468",
              "retrieved_at_utc": "2026-12-15T00:09:20+00:00", "...": "..."},
   "trace": [{"step": "interpret", "...": "..."}, {"step": "decide"}, {"step": "tool_call"}, {"step": "write"}],
+  "source_current": true,
   "evidence_by": "code",
   "tool_fallback": false,
   "model_calls": 0
@@ -119,11 +141,11 @@ Authorization: Bearer 6q9w...Uff8
 }
 ```
 
-## Live reports (built on branch `expand-capabilities`; field names still for Adam to confirm)
+## Live reports
 
-This section follows `docs/expansion_plan.md` sections 3–6. **Built:** `report_kind`, saved live reports, `GET /api/reports/{id}` for both kinds, the citation detail route (build step 1), and since build step 3 **`POST /api/ask` returns live reports**. Examples 1 and 3 are checked against the code by `tests/test_live_reports.py`, and `tests/test_live_api.py` checks that asking example 1's question through `POST /api/ask` returns the same `answer`, `request_plan`, `observations`, `comparison` and `chart`. **Adam: please check the field names and the screen behaviour below.**
+`POST /api/ask` returns a live report for questions the local extract does not cover, and `GET /api/reports/{id}` reopens it (design: `docs/expansion_plan.md` sections 3–6). Examples 1, 3 and 4 are checked against the code by `tests/test_live_reports.py`, and `tests/test_live_api.py` checks that asking example 1's question through `POST /api/ask` returns the same fields, `answer`, `request_plan`, `observations`, `comparison`, `chart` and `trace`. **Adam: tell John if a field name or a screen behaviour below does not work for the frontend.**
 
-**Which questions get a live report.** The nationwide DWSRF totals for FY2022 and FY2023 still come from the verified extract (an extract report, unchanged). A question the extract does not cover goes to USAspending and returns a live report, if it asks for obligations of the DWSRF (66.468) or the CWSRF (66.458) for whole federal fiscal years from FY2008 to the last completed year, nationwide or for named states. A question that would need more than 6 requests, or anything else (quarters, months, breakdowns, outlays, other programs), is declined as today, with `report_kind: "extract"` and no figures. `GET /api/topic` now includes `live_sources`: `enabled`, `replay` (true when the backend answers only from recorded responses), `programs`, `first_fiscal_year`, `last_fiscal_year`, `max_requests_per_question`.
+**Which questions get a live report.** The nationwide DWSRF totals for FY2022 and FY2023 still come from the local extract (an extract report, unchanged). A question the extract does not cover goes to USAspending and returns a live report, if it asks for obligations of the DWSRF (66.468) or the CWSRF (66.458) for whole federal fiscal years from FY2008 to the last completed year, nationwide or for named states. A question that would need more than 6 requests, or anything else (quarters, months, breakdowns, outlays, other programs), is declined as today, with `report_kind: "extract"` and no figures. `GET /api/topic` now includes `live_sources`: `enabled`, `replay` (true when the backend answers only from recorded responses), `programs`, `first_fiscal_year`, `last_fiscal_year`, `max_requests_per_question`.
 
 **Follow-ups.** `follow_up_to` joins the new question to the earlier one only when the earlier report asked for clarification (`status: "needs_clarification"`). Any other report's ID is accepted, but the new question is then read on its own.
 
@@ -215,6 +237,7 @@ Authorization: Bearer 6q9w...Uff8
 {
   "report_id": "a41d7e0c93b25f18",
   "report_kind": "live",
+  "created_at": "2026-12-16T03:28:09+00:00",
   "question": "Compare DWSRF obligations to recipients in California and Texas in FY2023.",
   "combined_question": "Compare DWSRF obligations to recipients in California and Texas in FY2023.",
   "follows_up": null,
@@ -322,7 +345,7 @@ Authorization: Bearer 6q9w...Uff8
 ```
 
 Notes for Adam:
-- **Who did what (`trace`).** In a live report the model makes one call, to interpret the question (`interpret`, its fields shortened to `"..."` here). Python checks that interpretation against the question (`check_plan`), decides the route (`decide`), and makes one USAspending request per required figure (`tool_call`, `"by": "code"`), through our MCP server (`"via": "mcp"`). If the MCP server cannot start, the same tools run in-process and `via` says `"direct (MCP unavailable: ...)"`. The model does not call the live tools, and it writes no text. Model tool calling is shown by extract answers (`get_fiscal_year_totals`, `"by": "model"`).
+- **Who did what (`trace`).** Read what actually happened from `mode`, `model_calls` and `trace`; example 1 is one model run. In it the model makes one call, to interpret the question (`interpret`, its fields shortened to `"..."` here). Python checks that interpretation against the question (`check_plan`), decides the route (`decide`), and makes one USAspending request per required figure (`tool_call`, `"by": "code"`), through our MCP server (`"via": "mcp"`). If the MCP server cannot start, the same tools run in-process and `via` says `"direct (MCP unavailable: ...)"`. The model does not call the live tools, and it writes no text. With `use_model: false`, or whenever the offline interpreter answers, the same question has `model_calls: 0` and an `interpret` step `"by": "code"`. Model tool calling is shown by extract answers (`get_fiscal_year_totals`, `"by": "model"`).
 - The two bars are separate requests, one per state. A question for "California and Texas **combined**" returns one observation with `"states": ["CA", "TX"]` ($790,377,922.00 on the same date) and one bar. It never appears as a third bar beside the two states.
 - `request_plan` records what was asked before anything was fetched: the operation (`values`, `compare_places`, `compare_years` or `combined`) and one scope per required figure. Each scope has exactly one period. It is for the "How this answer was produced" panel. The frontend does not need to read it.
 - `comparison.direction` is `"higher"`, `"lower"` or `"equal"` between places, and `"rose"`, `"fell"` or `"unchanged"` between years. The answer sentence already says it, so the field is only for styling. Over time, `comparison` also has `percent_change` and `percent_change_display` (see "Comparison fields" and example 4). Both are `null` when the starting amount is zero or negative, because no percentage is meaningful then.
