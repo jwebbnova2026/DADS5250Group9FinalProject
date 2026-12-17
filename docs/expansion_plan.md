@@ -470,3 +470,18 @@ Removing each fix fails at least one test: 3 for the retrieval stop, 1 each for 
 | 2. P3: the fake client stored a reference to the message list, so a test read a tool result the model never received | The fake client stores a copy of the messages at each call. The two-call test asserts that no request contained a tool result. The split-year test checks the third request, which carries the first tool result, for raw amounts. |
 
 Removing each fix fails at least one test.
+
+## 32. Lovable guide review (branch `guide-fixes`, after PRs #3–#5)
+
+The guide was checked against real API responses. It now tells Adam to branch on `report_kind` first, lists the fields every new report has, shows every field in its examples, draws a chart only when `chart` has bars, drops the 5–20 s estimate and the build labels. Tests compare the guide with the API.
+
+Astra's review of that commit:
+
+| Finding | Response |
+|---|---|
+| 1. P2: the topic card called the extract "verified totals", but a missing check or one for another file makes both years unverified | The card shows "Local extract" (`name`, `source.fiscal_years`, `source.retrieved_at_utc`). "Verified" stays on years whose `verified` is true. A test covers the real check, a missing check and a check for another file. |
+| 2. P2: in replay mode the card advertised every program and year, but only recorded requests answer | Three card states: live sources off, replay on (recorded responses only, with the two recorded questions offered) and replay off (full range). A test asks the offered questions with recorded responses and checks that New York is declined. |
+| 3. P3: the field list guaranteed `report_kind`, which older saved reports lack | The first branching instruction gives `report.report_kind ?? "extract"`, and the field list covers new responses from `POST /api/ask`. |
+| 4. P3: `evidence_by` is `null` for clarifications and refusals, and example 1's single model call is not universal | The guide shows attribution only for `"model"` or `"code"`, and says that `mode`, `model_calls` and `trace` tell what happened; an offline run of the same question has `model_calls: 0`. |
+
+Removing each fix fails at least one test.
