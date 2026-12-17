@@ -202,7 +202,7 @@ def test_a_successful_sign_in_clears_earlier_failures(make_client):
 
 def test_the_topic_route_lists_the_guardrails(make_client):
     assert make_client().get("/api/topic").json()["guardrails"] == {
-        "max_question_chars": 500, "topic_gate": True, "moderation": True, "failed_attempts_per_15_minutes": 5}
+        "max_question_chars": 5000, "topic_gate": True, "moderation": True, "failed_attempts_per_15_minutes": 5}
     assert make_client(key="").get("/api/topic").json()["guardrails"]["moderation"] is False
 
 
@@ -320,7 +320,7 @@ def test_the_sdk_passes_a_missing_or_null_flag_through_as_inconclusive(flagged):
     assert step["flagged"] is True and step["categories"] == ["violence"] and client is not None
 
 
-@pytest.mark.parametrize("question", ["", "​​", "x" * 501])
+@pytest.mark.parametrize("question", ["", "​​", "x" * 5001])
 def test_validation_errors_carry_a_readable_message(make_client, question):
     """Finding 4: a 422's `detail` is a list; the guide tells Adam to show detail[0].msg."""
     c = make_client(key="")

@@ -5,7 +5,7 @@ government tool is used:
 
 1. clean_question: Unicode NFKC, control and invisible format characters removed (zero-width
    and bidirectional-override characters can hide instructions), whitespace collapsed. The
-   500-character cap is applied to the request as sent (AskIn).
+   5000-character cap is applied to the request as sent (AskIn).
 2. topic_gate: a question with no sign of federal spending (no spending or program word, no
    year, no state, no Assistance Listing number) is refused by code, so the assistant cannot be
    used as a general chatbot on the project's key. Anything that might be on topic passes to the

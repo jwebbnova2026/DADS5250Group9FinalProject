@@ -1,7 +1,7 @@
 """SQLite storage: fictitious accounts, sessions, private reports, and the daily model-run counter.
 
 Why a database at all: reports must survive a restart and belong to one account, and
-the project-wide daily limit must be counted atomically. One local SQLite file covers both.
+the project-wide daily limit (when one is set) must be counted atomically. One local SQLite file covers both.
 
 Rules:
 - Accounts come only from DEMO_ACCOUNTS in .env (fictitious names). Passwords are stored
@@ -103,13 +103,16 @@ class Store:
             row = self.db.execute("SELECT model_runs FROM usage WHERE day=?", (now()[:10],)).fetchone()
             return row["model_runs"] if row else 0
 
-    def take_model_run(self, daily_limit: int) -> bool:
-        """Atomically count one model run; False if the project limit is already used up."""
+    def take_model_run(self, daily_limit: int | None) -> bool:
+        """Atomically count one model run; False if the project limit is already used up (None: no limit)."""
         with self.lock:
             day = now()[:10]
             self.db.execute("INSERT OR IGNORE INTO usage(day, model_runs) VALUES(?, 0)", (day,))
-            cur = self.db.execute(
-                "UPDATE usage SET model_runs = model_runs + 1 WHERE day=? AND model_runs < ?", (day, daily_limit))
+            if daily_limit is None:
+                cur = self.db.execute("UPDATE usage SET model_runs = model_runs + 1 WHERE day=?", (day,))
+            else:
+                cur = self.db.execute(
+                    "UPDATE usage SET model_runs = model_runs + 1 WHERE day=? AND model_runs < ?", (day, daily_limit))
             return cur.rowcount == 1
 
     # private reports

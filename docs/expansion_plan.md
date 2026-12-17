@@ -439,3 +439,14 @@ Verdict: fix the moderation path before merging. Both step 4 follow-ups pass.
 | 5. P3: under the README's `uvicorn ... --factory` start, refusals (INFO) were not logged | `create_app` calls `guardrails.configure_logging()`. It adds one stderr handler to the `app` logger and sets INFO unless a level was already chosen. Records still propagate, so tests and hosts can capture them. A test runs the app in a fresh Python process with no logging configuration and finds the refusal on stderr, without the question or the password. By hand, under the README's exact command (`uvicorn app.main:create_app --factory`, fictitious account, scratch database), the server log showed the topic-gate refusal and the sign-in lock. It contained neither the question nor any password. |
 
 Removing each fix fails at least one test: 2 for moderating only the reply, 2 for skipping the budget check, 7 for accepting a non-boolean flag, 1 for creating the client outside the `try`, 1 for the missing CORS header, and 1 for the missing logging setup. The suite has 298 offline tests and 4 live tests, which are deselected by default.
+
+## 29. Change: model and limits (2026-12-16)
+
+At the team's request, on branch `model-and-limits` (after PR #3):
+
+- **Model:** the default `OPENAI_MODEL` is `gpt-5.4` (was `gpt-5.4-mini`).
+- **Model calls per question:** `MAX_MODEL_CALLS_PER_RUN` defaults to 25 (was 4).
+- **Daily model runs:** no limit by default (was 40 per UTC day). `MODEL_RUNS_PER_DAY` is now optional: blank or unset means no limit, a number caps the whole project, and 0 still switches the model off. Runs are still counted. `GET /api/me` returns `model_runs_left_today: null` when there is no limit.
+- **Question length:** up to 5000 characters (was 500). `GET /api/topic` reports `guardrails.max_question_chars: 5000`.
+
+The other guardrails are unchanged: cleaning, the topic gate, moderation before every model run, the sign-in and invite lockout, and the live-tool cap of 6 requests per question. Sections 9 and 10 above describe the earlier limits.

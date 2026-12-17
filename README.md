@@ -62,9 +62,9 @@ API documentation is at http://localhost:8000/docs.
 
 ## Paid model runs (optional)
 
-1. Put a key in `.env`: `OPENAI_API_KEY=...`. `OPENAI_MODEL` defaults to `gpt-5.4-mini`. The model must support tool calling and JSON-schema structured output.
+1. Put a key in `.env`: `OPENAI_API_KEY=...`. `OPENAI_MODEL` defaults to `gpt-5.4`. The model must support tool calling and JSON-schema structured output.
 2. In the app, redeem the invite code from `.env` (`INVITE_CODE`). Only invited accounts use the model; everyone else gets the free offline interpreter.
-3. Cost guards: each question makes at most `MAX_MODEL_CALLS_PER_RUN` (4) model calls, and the whole project makes at most `MODEL_RUNS_PER_DAY` (40) model runs per UTC day. When the limit is used up, questions are still answered offline. Invited users have no per-account quota.
+3. Cost guards: each question makes at most `MAX_MODEL_CALLS_PER_RUN` (25) model calls, and questions may be up to 5000 characters. There is no daily limit on model runs by default. Set `MODEL_RUNS_PER_DAY` to cap the whole project per UTC day (0 switches the model off). When a cap is set and used up, questions are still answered offline. Invited users have no per-account quota.
 
 Optional checks with a key or internet:
 

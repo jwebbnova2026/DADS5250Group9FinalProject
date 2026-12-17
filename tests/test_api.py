@@ -82,6 +82,39 @@ def test_project_daily_limit_is_shared_and_there_is_no_per_account_quota(make_cl
     assert c.get("/api/me", headers=b).json()["model_runs_left_today"] == 0
 
 
+def test_with_no_daily_limit_model_runs_never_run_out(make_client):
+    """MODEL_RUNS_PER_DAY unset: no project-wide cap, but runs are still counted."""
+    c = make_client(runs_per_day=None, scripts=[MODEL_RUN] * 5)
+    h = login(c)
+    c.post("/api/invite", headers=h, json={"code": "test-invite"})
+    assert [ask(c, h)["mode"] for _ in range(5)] == ["model"] * 5
+    assert c.app.state.store.model_runs_today() == 5
+    assert c.get("/api/me", headers=h).json()["model_runs_left_today"] is None
+
+
+def test_default_model_and_limits(monkeypatch):
+    from app.main import Settings
+    s = Settings()
+    assert (s.openai_model, s.max_model_calls_per_run, s.model_runs_per_day) == ("gpt-5.4", 25, None)
+    monkeypatch.setenv("MODEL_RUNS_PER_DAY", "")  # present but empty, so a local .env cannot fill it in
+    assert Settings.from_env().model_runs_per_day is None
+    monkeypatch.setenv("MODEL_RUNS_PER_DAY", "0")  # 0 still switches the model off
+    assert Settings.from_env().model_runs_per_day == 0
+    monkeypatch.setenv("MODEL_RUNS_PER_DAY", "12")
+    assert Settings.from_env().model_runs_per_day == 12
+
+
+def test_questions_up_to_5000_characters_are_accepted(make_client):
+    c = make_client()
+    h = login(c)
+    long_q = (REF_Q + " ") * (5000 // (len(REF_Q) + 1))
+    long_q = long_q + "x" * (5000 - len(long_q))
+    assert len(long_q) == 5000
+    assert c.post("/api/ask", headers=h, json={"question": long_q}).status_code == 200
+    assert c.post("/api/ask", headers=h, json={"question": long_q + "x"}).status_code == 422
+    assert c.get("/api/topic").json()["guardrails"]["max_question_chars"] == 5000
+
+
 def test_clarification_round_trip(make_client):
     c = make_client()
     h = login(c)

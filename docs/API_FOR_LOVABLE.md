@@ -24,7 +24,7 @@ These run before the model, the daily model budget or any government tool. The f
 | Screen | Call | Notes |
 |---|---|---|
 | Sign in | `POST /api/login` `{"username","password"}` → `{"token","username","invited"}` | Demo accounts: `researcher_a` / `demo-pass-a`, `researcher_b` / `demo-pass-b` (fictitious, set in `.env`). |
-| Header / account | `GET /api/me` → `{"username","invited","model_configured","model_runs_left_today","max_model_calls_per_run"}` | Show "Model runs left today" if you like. |
+| Header / account | `GET /api/me` → `{"username","invited","model_configured","model_runs_left_today","max_model_calls_per_run"}` | `model_runs_left_today` is `null` when there is no daily limit (the default); show "Model runs left today" only when it is a number. |
 | Invite | `POST /api/invite` `{"code"}` → `{"invited": true}` | Unlocks paid model runs for that account. |
 | Topic card | `GET /api/topic` → `{"name","reference_question","source":{...}}` (no sign-in needed) | Show the program name, coverage and retrieval date. Pre-fill the question box with `reference_question`. |
 | Ask | `POST /api/ask` `{"question", "follow_up_to"?: report_id, "use_model"?: true}` → report | See "Report" below. May take 5–20 s in model mode, so show a spinner. |
@@ -187,7 +187,7 @@ Authorization: Bearer 6q9w...Uff8
   "clarification_question": null,
   "unsupported_reason": null,
   "mode": "model",
-  "mode_note": "Answered with gpt-5.4-mini, capped at 4 calls.",
+  "mode_note": "Answered with gpt-5.4, capped at 25 calls.",
   "request_plan": {
     "operation": "compare_places",
     "required_scopes": [
