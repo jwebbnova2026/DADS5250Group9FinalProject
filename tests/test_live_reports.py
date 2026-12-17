@@ -56,6 +56,20 @@ def doc_example(n: int) -> dict:
     return json.loads(block[block.index("\n200\n{") + 5:])
 
 
+def doc_json(n: int) -> dict:
+    """The JSON block of 'Example n' in the Lovable API doc."""
+    text = (ROOT / "docs" / "API_FOR_LOVABLE.md").read_text(encoding="utf-8")
+    section = text.split(f"### Example {n}:")[1].split("### Example")[0]
+    return json.loads(re.search(r"```json\n(.*?)```", section, re.S).group(1))
+
+
+def bars_copy_their_observations(report: dict) -> bool:
+    """Every live chart bar shows exactly its own observation's amount_display."""
+    obs = {o["observation_id"]: o for o in report["observations"]}
+    return all(b["amount_display"] == obs[b["observation_id"]]["amount_display"] is not None
+               for b in report["chart"]["bars"])
+
+
 def no_figures(text: str | None) -> bool:
     return text is None or ("$" not in text and not re.search(r"\d{1,3}(,\d{3})+|\d{5,}", text))
 
@@ -110,6 +124,7 @@ def test_reopened_live_report_is_the_saved_report_and_private(make_client):
     rid = c.app.state.store.save_report("researcher_a", report, evidence)
     reopened = c.get(f"/api/reports/{rid}", headers=a).json()
     assert reopened == report
+    assert [x["amount_display"] for x in reopened["chart"]["bars"]] == ["$313,116,922.00", "$477,261,000.00"]
     assert "source_current" not in reopened and "years" not in reopened
     assert c.get(f"/api/reports/{rid}/years/2023", headers=a).status_code == 404
     assert c.get(f"/api/reports/{rid}/citations/C9", headers=a).status_code == 404
@@ -143,6 +158,46 @@ def test_old_reports_without_report_kind_behave_as_extract_reports(make_client):
     assert old["source_current"] is True and "report_kind" not in old
     assert c.get(old["citations"][0]["detail_path"], headers=h).json()["reconciles"] is True
     assert c.get(f"/api/reports/{rep['report_id']}/citations/1", headers=h).status_code == 404
+
+
+def test_an_over_time_report_reopens_with_its_percent_change_display(make_client):
+    c = make_client()
+    h = login(c)
+    ds = data.default_dataset()
+    a, b = scope(["ND"], 2022, "place_of_performance"), scope(["ND"], 2023, "place_of_performance")
+    plan = RequestPlan(operation="compare_years", required_scopes=[a, b])
+    report, ev = build_live_report("ND change", plan, [(a, synthetic(a, "C1", "40.00")), (b, synthetic(b, "C2", "10.00"))], ds)
+    rid = c.app.state.store.save_report("researcher_a", report, ev)
+    reopened = c.get(f"/api/reports/{rid}", headers=h).json()
+    assert reopened == report and reopened["comparison"]["percent_change_display"] == "-75.0%"
+    assert bars_copy_their_observations(reopened)
+
+
+def test_live_reports_saved_before_the_display_fields_reopen_as_saved(make_client):
+    """An older report keeps its shape; the guide's fallback (the bar's observation) still finds each amount."""
+    c = make_client()
+    h = login(c)
+    store = c.app.state.store
+    ds = data.default_dataset()
+    a, b = scope(["ND"], 2022, "place_of_performance"), scope(["ND"], 2023, "place_of_performance")
+    plan = RequestPlan(operation="compare_years", required_scopes=[a, b])
+    over, ev = build_live_report("ND change", plan, [(a, synthetic(a, "C1", "100.00")), (b, synthetic(b, "C2", "150.00"))], ds)
+    places, ev2 = two_state_report()
+    for report, evidence in ((over, ev), (places, ev2)):
+        rid = store.save_report("researcher_a", report, evidence)
+        body = store.get_report(rid, "researcher_a")
+        for bar in body["chart"]["bars"]:
+            bar.pop("amount_display")
+        body["comparison"].pop("percent_change_display", None)
+        store.db.execute("UPDATE reports SET body=? WHERE id=?", (json.dumps(body), rid))
+        old = c.get(f"/api/reports/{rid}", headers=h).json()
+        assert old == body and "percent_change_display" not in old["comparison"]
+        assert all("amount_display" not in bar for bar in old["chart"]["bars"])
+        obs = {o["observation_id"]: o for o in old["observations"]}
+        assert [obs[bar["observation_id"]]["amount_display"] for bar in old["chart"]["bars"]] == \
+            [o["amount_display"] for o in report["observations"]]
+        assert c.get(old["citations"][0]["detail_path"], headers=h).status_code == 200
+    assert over["comparison"]["percent_change"] == "50.0"
 
 
 # ---------------------------------------------------------------- withheld and incomplete evidence
@@ -204,6 +259,8 @@ def test_change_over_time_gives_a_percentage_only_from_a_positive_start():
         report, _ = build_live_report("ND change", plan, [(a, synthetic(a, "C1", start)), (b, synthetic(b, "C2", end))], ds)
         assert report["status"] == "answered", report["unsupported_reason"]
         assert report["comparison"]["direction"] == direction and report["comparison"]["percent_change"] == pct
+        assert report["comparison"]["percent_change_display"] == (None if pct is None else pct + "%")
+        assert bars_copy_their_observations(report)
         assert ("%" in report["answer"]) == (pct is not None and direction != "unchanged")
         assert "higher" not in report["answer"] and "lower" not in report["answer"]
         assert report["observations"][0]["check"]["status"] == "not_checked"
@@ -212,6 +269,94 @@ def test_change_over_time_gives_a_percentage_only_from_a_positive_start():
     assert [o["amount"] for o in zero["observations"]] == ["0.00", "0.00"]
     gone, _ = build_live_report("ND", plan, [(a, synthetic(a, "C1", None)), (b, synthetic(b, "C2", "5.00"))], ds)
     assert gone["status"] == "unsupported" and no_figures(gone["unsupported_reason"])
+
+
+def test_percent_change_display_is_the_percent_change_with_a_percent_sign():
+    """Display fields (2026-12-16): derived from percent_change, never recalculated; answer wording unchanged."""
+    ds = data.default_dataset()
+    a, b = scope(["ND"], 2022, "place_of_performance"), scope(["ND"], 2023, "place_of_performance")
+    plan = RequestPlan(operation="compare_years", required_scopes=[a, b])
+    cases = {("100.00", "150.00"): ("50.0", "50.0%"), ("40.00", "10.00"): ("-75.0", "-75.0%"),
+             ("7.00", "7.00"): ("0.0", "0.0%"), ("3.00", "4.00"): ("33.3", "33.3%"),
+             ("0", "25.00"): (None, None), ("-1918805.00", "10.00"): (None, None)}
+    for (start, end), (pct, shown) in cases.items():
+        report, _ = build_live_report("ND change", plan, [(a, synthetic(a, "C1", start)), (b, synthetic(b, "C2", end))], ds)
+        comp = report["comparison"]
+        assert (comp["percent_change"], comp["percent_change_display"]) == (pct, shown)
+        if pct is not None and comp["direction"] != "unchanged":
+            assert report["answer"].endswith(f" ({pct}%).")  # the sentence is as before
+
+
+def test_a_comparison_between_places_has_no_percentage():
+    report, _ = two_state_report()
+    assert report["comparison"]["type"] == "between_places"
+    assert not {"percent_change", "percent_change_display"} & set(report["comparison"])
+    assert "%" not in report["answer"]
+    ds = data.default_dataset()
+    nd, sd = scope(["ND"], 2023, "place_of_performance"), scope(["SD"], 2023, "place_of_performance")
+    plan = RequestPlan(operation="compare_places", required_scopes=[nd, sd])
+    for amounts in (("100.00", "150.00"), ("0", "25.00"), ("7.00", "7.00")):
+        rep, _ = build_live_report("ND vs SD", plan, [(nd, synthetic(nd, "C1", amounts[0])),
+                                                     (sd, synthetic(sd, "C2", amounts[1]))], ds)
+        assert rep["status"] == "answered" and rep["comparison"]["type"] == "between_places"
+        assert not {"percent_change", "percent_change_display"} & set(rep["comparison"])
+        assert bars_copy_their_observations(rep)
+
+
+def test_every_chart_bar_shows_its_observations_amount_display():
+    report, _ = two_state_report()
+    assert bars_copy_their_observations(report)
+    assert [b["amount_display"] for b in report["chart"]["bars"]] == ["$313,116,922.00", "$477,261,000.00"]
+    assert [b["amount"] for b in report["chart"]["bars"]] == ["313116922.00", "477261000.00"]  # unchanged fields
+    assert [type(b["value"]) for b in report["chart"]["bars"]] == [float, float]
+
+
+def test_the_over_time_guide_example_is_what_the_code_builds():
+    ds = data.default_dataset()
+    a, b = scope(["ND"], 2022, "place_of_performance"), scope(["ND"], 2023, "place_of_performance")
+    plan = RequestPlan(operation="compare_years", required_scopes=[a, b])
+    report, _ = build_live_report("ND change", plan, [(a, synthetic(a, "C1", "40000000.00")),
+                                                      (b, synthetic(b, "C2", "60000000.00"))], ds)
+    doc = doc_json(4)
+    assert report["comparison"] == doc["comparison"] and report["chart"] == doc["chart"]
+    assert report["answer"].endswith("From FY2022 to FY2023, obligations rose by $20,000,000.00 (50.0%).")
+    fell, _ = build_live_report("ND change", plan, [(a, synthetic(a, "C1", "40000000.00")),
+                                                    (b, synthetic(b, "C2", "10000000.00"))], ds)
+    assert (fell["comparison"]["percent_change"], fell["comparison"]["percent_change_display"]) == ("-75.0", "-75.0%")
+
+
+def test_an_answer_varying_place_and_year_has_no_chart_and_the_guide_says_so():
+    """Astra display-fields review, finding 1: an answered live report can have chart: null."""
+    ds = data.default_dataset()
+    scopes = [scope([st], fy, "place_of_performance") for st in ("CA", "TX") for fy in (2020, 2021)]
+    ev = [(s, synthetic(s, f"C{n}", f"{n}0.00")) for n, s in enumerate(scopes, start=1)]
+    report, _ = build_live_report("CA and TX, FY2020 and FY2021", RequestPlan(operation="values", required_scopes=scopes),
+                                  ev, ds)
+    assert report["status"] == "answered" and len(report["observations"]) == 4 and report["chart"] is None
+    guide = " ".join((ROOT / "docs" / "API_FOR_LOVABLE.md").read_text(encoding="utf-8").split())
+    assert ("Even when the report is answered, check whether `chart` is present and non-null before reading "
+            "`chart.bars`.") in guide
+    assert "always positive" not in guide
+
+
+def test_equal_amounts_give_a_zero_difference():
+    """Astra display-fields review, finding 2: the difference is absolute and zero when equal."""
+    ds = data.default_dataset()
+    a, b = scope(["ND"], 2022, "place_of_performance"), scope(["ND"], 2023, "place_of_performance")
+    nd, sd = scope(["ND"], 2023, "place_of_performance"), scope(["SD"], 2023, "place_of_performance")
+    for op, x, y in (("compare_years", a, b), ("compare_places", nd, sd)):
+        rep, _ = build_live_report("equal", RequestPlan(operation=op, required_scopes=[x, y]),
+                                   [(x, synthetic(x, "C1", "7.00")), (y, synthetic(y, "C2", "7.00"))], ds)
+        assert (rep["comparison"]["difference"], rep["comparison"]["difference_display"]) == ("0.00", "$0.00")
+        assert rep["comparison"]["direction"] in ("unchanged", "equal")
+
+
+def test_extract_report_bars_are_unchanged(make_client):
+    c = make_client()
+    rep = c.post("/api/ask", headers=login(c), json={"question": "How much did the federal government obligate for "
+                 "the Drinking Water State Revolving Fund in FY2022 and FY2023?", "use_model": False}).json()
+    assert rep["report_kind"] == "extract"
+    assert all(set(b) == {"label", "fiscal_year", "value", "total", "verified"} for b in rep["chart"]["bars"])
 
 
 def test_scopes_this_version_cannot_fetch_are_declined_not_broadened():

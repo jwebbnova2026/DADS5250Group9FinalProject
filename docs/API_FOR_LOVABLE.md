@@ -36,7 +36,7 @@ These run before the model, the daily model budget or any government tool. The f
 ## Report (`POST /api/ask` response)
 
 Branch on `status`:
-- `"answered"`: show `answer` (it contains `[1]`, `[2]` markers that match `citations[].id`), the chart from `chart.bars`, and the citations list. Clicking bar *or* citation calls `detail_path`.
+- `"answered"`: show `answer` (it contains `[1]`, `[2]` markers that match `citations[].id`), the chart from `chart.bars` (in a live report `chart` can be `null` even when answered; see "Chart bar fields"), and the citations list. Clicking bar *or* citation calls `detail_path`.
 - `"needs_clarification"`: show `clarification_question` and a reply box. Send the reply as a new `POST /api/ask` with `follow_up_to` set to this `report_id`.
 - `"unsupported"`: show `unsupported_reason`. There is no chart.
 
@@ -137,7 +137,8 @@ This section follows `docs/expansion_plan.md` sections 3–6. **Built:** `report
 - **Extract reports are unchanged.** `years`, `chart`, `citations[].id` (a number), `source`, `source_current` and the year-detail route all work exactly as described above.
 - **Live reports have no `years`, `source`, `source_current` or year-detail route.** Never show the "the data file changed" notice for a live report. Its evidence is saved with the report, so it does not depend on the local file.
 - **Live reports add `observations`.** There is one observation per figure, each with its own `citation_id` (a string such as `"C1"`). The answer's markers (`[C1]`, `[C2]`) match `citations[].citation_id`.
-- **Chart bars carry `observation_id`.** When a bar is clicked, find the observation with that ID, then the citation with that observation's `citation_id`, and call its `detail_path`. **Never look up a live citation by year:** two bars can have the same year.
+- **Chart bars carry `observation_id`.** When a bar is clicked, find the observation with that ID, then the citation with that observation's `citation_id`, and call its `detail_path`. **Never look up a live citation by year:** two bars can have the same year. Even when the report is answered, check whether `chart` is present and non-null before reading `chart.bars`. When both place and year vary (or two programs are asked for), show the answer, observations and citations without a chart.
+- **The backend formats every number.** Show the `*_display` strings exactly as sent. Do no arithmetic and no number formatting in the frontend. Use `chart.bars[].amount_display` for bar labels and tooltips, and `value` only to size the bars. Show `comparison.percent_change_display` as it is: it already ends in `%`, so do not add a percent sign or reformat it. See "Chart bar fields" and "Comparison fields" below.
 - **The badge comes from `observations[].check.status`.** "Verified" stays reserved for extract reports.
 
 | `check.status` | Show |
@@ -165,6 +166,41 @@ This section follows `docs/expansion_plan.md` sections 3–6. **Built:** `report
 | `source_label` | Short source line for small text |
 | `citation_id` | The citation that produced this figure |
 | `check` | `status` (table above), `compared_with`, `note` |
+
+### Chart bar fields (`chart.bars[]`, live reports)
+
+| Field | Type | Meaning |
+|---|---|---|
+| `label` | string | The bar's category: a fiscal year (`"FY2023"`) or a place (`"California"`) |
+| `observation_id` | string | The observation this bar shows. Use it to find the citation and to drill down. |
+| `value` | number | For sizing the bar only. Never show it as text. |
+| `amount` | string | Exact amount, as in the observation |
+| `amount_display` | string | The observation's `amount_display`, copied as is (`"$313,116,922.00"`). Use it for the bar's label and tooltip. |
+| `check_status` | string | The observation's `check.status` |
+
+A live chart is only built for an answered report, so its bars never carry a withheld amount. Even when the report is answered, check whether `chart` is present and non-null before reading `chart.bars`. When both place and year vary (or two programs are asked for), show the answer, observations and citations without a chart. For example, DWSRF obligations to recipients in California and Texas in FY2020 and FY2021 returns four observations and `chart: null`, because bars labelled by year or by place alone could not be told apart. Extract-report bars (`fiscal_year`, `total`, `verified`) are unchanged and have no `amount_display`.
+
+### Comparison fields (`comparison`, live reports)
+
+`comparison` is `null` unless the question compares two figures.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `type` | string | `"between_places"` or `"over_time"` |
+| `from`, `to` | string | Observation IDs: the earlier year or the first place is `from` |
+| `direction` | string | `"higher"`, `"lower"`, `"equal"` (places); `"rose"`, `"fell"`, `"unchanged"` (years) |
+| `difference`, `difference_display` | string | Absolute difference, exact and formatted; zero when the amounts are equal (`"0.00"`, `"$0.00"`). Use `direction` to tell an increase from a decrease. |
+| `percent_change` | string or `null` | Over time only: the change in percent, to one decimal place, with no `%` (`"50.0"`, `"-75.0"`, `"0.0"`). `null` when the starting amount is zero or negative. |
+| `percent_change_display` | string or `null` | Over time only: `percent_change` followed by `%` (`"50.0%"`, `"-75.0%"`, `"0.0%"`). `null` exactly when `percent_change` is `null`. Show it as it is. |
+
+A comparison between places has no percentage fields at all.
+
+### Reports saved before these display fields
+
+`chart.bars[].amount_display` and `comparison.percent_change_display` were added on 2026-12-16. A saved report keeps the fields it was saved with, so an older live report opened with `GET /api/reports/{id}` may not have them:
+
+- **A bar without `amount_display`:** show the `amount_display` of the observation with the bar's `observation_id`.
+- **A comparison without `percent_change_display`:** show no separate percentage. The answer sentence already includes it when there is one.
 
 ### Example 1: ask (live, two states compared in one year)
 
@@ -252,8 +288,8 @@ Authorization: Bearer 6q9w...Uff8
     "x_label": "Recipient state (FY2023)",
     "y_label": "Obligations (USD)",
     "bars": [
-      {"label": "California", "observation_id": "O1", "value": 313116922.0, "amount": "313116922.00", "check_status": "matched"},
-      {"label": "Texas", "observation_id": "O2", "value": 477261000.0, "amount": "477261000.00", "check_status": "matched"}
+      {"label": "California", "observation_id": "O1", "value": 313116922.0, "amount": "313116922.00", "amount_display": "$313,116,922.00", "check_status": "matched"},
+      {"label": "Texas", "observation_id": "O2", "value": 477261000.0, "amount": "477261000.00", "amount_display": "$477,261,000.00", "check_status": "matched"}
     ]
   },
   "citations": [
@@ -289,7 +325,7 @@ Notes for Adam:
 - **Who did what (`trace`).** In a live report the model makes one call, to interpret the question (`interpret`, its fields shortened to `"..."` here). Python checks that interpretation against the question (`check_plan`), decides the route (`decide`), and makes one USAspending request per required figure (`tool_call`, `"by": "code"`), through our MCP server (`"via": "mcp"`). If the MCP server cannot start, the same tools run in-process and `via` says `"direct (MCP unavailable: ...)"`. The model does not call the live tools, and it writes no text. Model tool calling is shown by extract answers (`get_fiscal_year_totals`, `"by": "model"`).
 - The two bars are separate requests, one per state. A question for "California and Texas **combined**" returns one observation with `"states": ["CA", "TX"]` ($790,377,922.00 on the same date) and one bar. It never appears as a third bar beside the two states.
 - `request_plan` records what was asked before anything was fetched: the operation (`values`, `compare_places`, `compare_years` or `combined`) and one scope per required figure. Each scope has exactly one period. It is for the "How this answer was produced" panel. The frontend does not need to read it.
-- `comparison.direction` is `"higher"`, `"lower"` or `"equal"` between places, and `"rose"`, `"fell"` or `"unchanged"` between years. The answer sentence already says it, so the field is only for styling. Over time, `comparison` also has `percent_change`. It is `null` when the starting amount is zero or negative, because no percentage is meaningful then.
+- `comparison.direction` is `"higher"`, `"lower"` or `"equal"` between places, and `"rose"`, `"fell"` or `"unchanged"` between years. The answer sentence already says it, so the field is only for styling. Over time, `comparison` also has `percent_change` and `percent_change_display` (see "Comparison fields" and example 4). Both are `null` when the starting amount is zero or negative, because no percentage is meaningful then.
 - `clarification_question`, when present, is now written by the backend from a fixed template. Show it exactly as today.
 
 ### Example 2: reopen the same report
@@ -348,6 +384,36 @@ Authorization: Bearer 6q9w...Uff8
 ```
 
 Show: `scope_label`, the `amount_display`, the check badge and note, `retrieved_at_utc`, and the `request_body` as formatted JSON under a "How to reproduce" heading. Citation C2 is the same, with `"state": "TX"`, $477,261,000.00 and `response_sha256` `4083af2537877a768d117fa1e0a55b865272f6f9b9f842bdcef6ec78f01cc2f7`.
+
+### Example 4: change over time (the `comparison` and `chart` of a live report)
+
+A question such as "How did DWSRF obligations for work performed in North Dakota change from FY2022 to FY2023?" returns a live report shaped like example 1, with `operation: "compare_years"`. **The amounts below are illustrative, not real USAspending figures.** They show the field formats, and `tests/test_live_reports.py` checks that the code builds exactly this `comparison` and `chart` from those amounts. Its answer ends: "From FY2022 to FY2023, obligations rose by $20,000,000.00 (50.0%)."
+
+```json
+{
+  "comparison": {
+    "type": "over_time",
+    "from": "O1",
+    "to": "O2",
+    "direction": "rose",
+    "difference": "20000000.00",
+    "difference_display": "$20,000,000.00",
+    "percent_change": "50.0",
+    "percent_change_display": "50.0%"
+  },
+  "chart": {
+    "type": "bar",
+    "x_label": "Fiscal year (for work performed in North Dakota)",
+    "y_label": "Obligations (USD)",
+    "bars": [
+      {"label": "FY2022", "observation_id": "O1", "value": 40000000.0, "amount": "40000000.00", "amount_display": "$40,000,000.00", "check_status": "not_checked"},
+      {"label": "FY2023", "observation_id": "O2", "value": 60000000.0, "amount": "60000000.00", "amount_display": "$60,000,000.00", "check_status": "not_checked"}
+    ]
+  }
+}
+```
+
+A fall from $40,000,000.00 to $10,000,000.00 gives `"percent_change": "-75.0"` and `"percent_change_display": "-75.0%"`. No change gives `"0.0"` and `"0.0%"`. A start of zero or below gives `null` for both.
 
 **Backend notes, not for the frontend:**
 - USAspending returns amounts as JSON numbers (`313116922.0`). The backend parses them with `parse_float=Decimal` and stores exact strings. The full raw response is saved in the `evidence` table, and `response_sha256` is the hash of those saved bytes.
