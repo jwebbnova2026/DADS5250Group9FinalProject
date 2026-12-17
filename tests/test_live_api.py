@@ -407,7 +407,7 @@ def test_every_report_has_the_fields_the_guide_lists(make_client, live_client):
     assert [bool(r["chart"] and r["chart"]["bars"]) for r in reports] == [True, False, False, True, False]
     assert reports[1]["chart"] == {"type": "bar", "x_label": "Fiscal year", "y_label": "Obligations (USD)", "bars": []}
     assert reports[4]["chart"] is None
-    # Evidence_by is null when nothing was retrieved, absent in live reports.
+    # evidence_by is null when nothing was retrieved, absent in live reports.
     assert [r.get("evidence_by", "absent") for r in reports] == ["code", None, None, "absent", "absent"]
     assert reports[3]["model_calls"] == 0 and reports[3]["trace"][0]["by"] == "code"  # same question as example 1
     assert "`null` when nothing was retrieved" in guide

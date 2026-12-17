@@ -119,7 +119,7 @@ def test_default_model_and_limits(monkeypatch):
 
 
 def test_the_mode_comparison_uses_the_apps_model_and_cap(monkeypatch, capsys):
-    """Scripts/compare_modes.py reads Settings.from_env, no network."""
+    """scripts/compare_modes.py reads Settings.from_env, no network."""
     from scripts import compare_modes
     no_local_env(monkeypatch)
     assert compare_modes.model_config() == ("gpt-5.4", 25)
