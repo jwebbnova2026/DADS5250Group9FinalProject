@@ -298,3 +298,28 @@ def test_unvalidated_tool_arguments_never_reach_the_trace(make_client):
     assert [t["arguments"] for t in calls] == ["rejected: not the tool's exact arguments"] * 2 + [{"fiscal_years": [2023]}]
     assert calls[1]["tool"] == "unknown tool" and "error" in calls[0]["result"]
     assert rep["status"] == "answered" and rep["evidence_by"] == "model" and "$5,733,901,617.00" in rep["answer"]
+
+
+@pytest.mark.parametrize("env,expected", [({"OPENAI_MODEL": "", "MAX_MODEL_CALLS_PER_RUN": ""}, ("gpt-5.4", 25)),
+                                          ({"OPENAI_MODEL": "gpt-5.4-mini", "MAX_MODEL_CALLS_PER_RUN": "4"}, ("gpt-5.4-mini", 4))])
+def test_the_optional_live_checks_use_the_apps_settings(monkeypatch, env, expected):
+    """Astra model-and-limits re-review, P2: the live checks' bodies run offline here with a fake client."""
+    from tests import test_live
+    from tests.conftest import FakeModel, interp, tool_call
+    no_local_env(monkeypatch)
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    for var, value in env.items():
+        monkeypatch.setenv(var, value)
+    made = []
+
+    def fake_client(key, model_name):
+        fake = FakeModel([interp(), tool_call()], moderation={"flagged": False, "categories": []})
+        made.append((key, model_name, fake))
+        return fake
+    monkeypatch.setattr(test_live.assistant, "OpenAIClient", fake_client)
+    caps = []
+    real_capped = test_live.assistant.CappedModel
+    monkeypatch.setattr(test_live.assistant, "CappedModel", lambda c, cap: caps.append(cap) or real_capped(c, cap))
+    test_live.test_moderation_endpoint_answers_with_an_explicit_result()
+    test_live.test_reference_question_with_real_model()
+    assert [(k, m) for k, m, _ in made] == [("test-key", expected[0])] * 2 and caps == [expected[1]]

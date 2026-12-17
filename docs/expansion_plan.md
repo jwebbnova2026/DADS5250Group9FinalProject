@@ -461,3 +461,12 @@ The other guardrails are unchanged: cleaning, the topic gate, moderation before 
 | Demo configuration: an existing `.env` keeps the old three values | README upgrade note: remove or update only `OPENAI_MODEL`, `MAX_MODEL_CALLS_PER_RUN` and `MODEL_RUNS_PER_DAY`, then restart the backend. |
 
 Removing each fix fails at least one test: 3 for the retrieval stop, 1 each for the script's model and cap.
+
+## 31. Review response (Astra, model and limits re-review)
+
+| Finding | Response |
+|---|---|
+| 1. P2: the optional live checks read `OPENAI_MODEL` and `MAX_MODEL_CALLS_PER_RUN` themselves, so a blank value raised an error or sent an empty model name | Both OpenAI checks in `tests/test_live.py` take the client, model and cap from `Settings.from_env()`. An offline test runs both check bodies with a fake client, for blank and overridden values. |
+| 2. P3: the fake client stored a reference to the message list, so a test read a tool result the model never received | The fake client stores a copy of the messages at each call. The two-call test asserts that no request contained a tool result. The split-year test checks the third request, which carries the first tool result, for raw amounts. |
+
+Removing each fix fails at least one test.

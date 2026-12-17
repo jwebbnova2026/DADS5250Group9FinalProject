@@ -83,10 +83,10 @@ def test_model_path_retrieves_with_tools_and_code_writes_the_answer():
     assert "+$2,594,540,665.00 (+82.6%) from FY2022 to FY2023" in r["answer"]
     assert model.calls == 2  # interpret, then one tool call covering both years ends retrieval
     req = model.client.requests
+    assert len(req) == 2
     assert req[0]["response_format"]["strict"] is True  # structured output
     assert req[1]["tools"] == assistant.TOOLS  # tool calling
-    tool_result = [m for m in req[1]["messages"] if m["role"] == "tool"][0]["content"]  # what the model was given
-    assert "3139360952" not in tool_result  # the model never sees raw figures
+    assert all(m["role"] != "tool" for r in req for m in r["messages"])  # no call followed the tool result
     assert [t["step"] for t in r["trace"]] == ["interpret", "check_plan", "decide", "tool_call", "write"]
 
 
@@ -160,6 +160,10 @@ def test_retrieval_ends_once_every_requested_year_is_covered():
             [tool_call(call_id=f"c{i}") for i in range(30)]
     r, model = run(REF_Q, split, cap=25)
     assert model.calls == 3 and r["tool_fallback"] is False and r["evidence_by"] == "model"
+    # The third request is the one that carries the first tool result: it has no raw figures.
+    tool_msgs = [m["content"] for m in model.client.requests[2]["messages"] if m["role"] == "tool"]
+    assert len(tool_msgs) == 1 and '"retrieved": true' in tool_msgs[0]
+    assert "3139360952" not in tool_msgs[0] and "3,139,360,952" not in tool_msgs[0]
 
 
 def test_tool_rejects_years_outside_the_answer():

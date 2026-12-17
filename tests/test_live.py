@@ -14,17 +14,23 @@ import pytest
 from dotenv import load_dotenv
 
 from app import assistant, data
-from app.main import ROOT
+from app.main import ROOT, Settings
 
 pytestmark = pytest.mark.live
 load_dotenv(ROOT / ".env")
 REF_Q = "How much did the federal government obligate for the Drinking Water State Revolving Fund in FY2022 and FY2023?"
 
 
+def model_client() -> tuple["assistant.OpenAIClient", Settings]:
+    """The OpenAI client and settings the app itself would use (blank values mean the defaults)."""
+    s = Settings.from_env()
+    return assistant.OpenAIClient(s.openai_api_key, s.openai_model), s
+
+
 @pytest.mark.skipif(not os.getenv("OPENAI_API_KEY"), reason="OPENAI_API_KEY not set in .env")
 def test_moderation_endpoint_answers_with_an_explicit_result():
     """The input guardrail's real endpoint (free): a plain spending question is not flagged."""
-    client = assistant.OpenAIClient(os.environ["OPENAI_API_KEY"], os.getenv("OPENAI_MODEL", "gpt-5.4"))
+    client, _ = model_client()
     result = client.moderate(REF_Q)
     print("\nMODERATION:", result)
     assert result["flagged"] is False and result["categories"] == []
@@ -32,8 +38,8 @@ def test_moderation_endpoint_answers_with_an_explicit_result():
 
 @pytest.mark.skipif(not os.getenv("OPENAI_API_KEY"), reason="OPENAI_API_KEY not set in .env")
 def test_reference_question_with_real_model():
-    client = assistant.OpenAIClient(os.environ["OPENAI_API_KEY"], os.getenv("OPENAI_MODEL", "gpt-5.4"))
-    model = assistant.CappedModel(client, int(os.getenv("MAX_MODEL_CALLS_PER_RUN", "25")))
+    client, s = model_client()
+    model = assistant.CappedModel(client, s.max_model_calls_per_run)
     r = assistant.run_question(REF_Q, data.default_dataset(), model)
     print("\nANSWER:", r["answer"], "\nEVIDENCE BY:", r["evidence_by"], "\nCALLS:", model.calls)
     for t in r["trace"]:
