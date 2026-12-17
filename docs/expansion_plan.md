@@ -439,3 +439,34 @@ Verdict: fix the moderation path before merging. Both step 4 follow-ups pass.
 | 5. P3: under the README's `uvicorn ... --factory` start, refusals (INFO) were not logged | `create_app` calls `guardrails.configure_logging()`. It adds one stderr handler to the `app` logger and sets INFO unless a level was already chosen. Records still propagate, so tests and hosts can capture them. A test runs the app in a fresh Python process with no logging configuration and finds the refusal on stderr, without the question or the password. By hand, under the README's exact command (`uvicorn app.main:create_app --factory`, fictitious account, scratch database), the server log showed the topic-gate refusal and the sign-in lock. It contained neither the question nor any password. |
 
 Removing each fix fails at least one test: 2 for moderating only the reply, 2 for skipping the budget check, 7 for accepting a non-boolean flag, 1 for creating the client outside the `try`, 1 for the missing CORS header, and 1 for the missing logging setup. The suite has 298 offline tests and 4 live tests, which are deselected by default.
+
+## 29. Change: model and limits (2026-12-16)
+
+At the team's request, on branch `model-and-limits` (after PR #3):
+
+- **Model:** the default `OPENAI_MODEL` is `gpt-5.4` (was `gpt-5.4-mini`).
+- **Model calls per question:** `MAX_MODEL_CALLS_PER_RUN` defaults to 25 (was 4).
+- **Daily model runs:** no limit by default (was 40 per UTC day). `MODEL_RUNS_PER_DAY` is now optional: blank or unset means no limit, a number caps the whole project, and 0 still switches the model off. Runs are still counted. `GET /api/me` returns `model_runs_left_today: null` when there is no limit.
+- **Question length:** up to 5000 characters (was 500). `GET /api/topic` reports `guardrails.max_question_chars: 5000`.
+
+The other guardrails are unchanged: cleaning, the topic gate, moderation before every model run, the sign-in and invite lockout, and the live-tool cap of 6 requests per question. Sections 9 and 10 above describe the earlier limits.
+
+## 30. Review response (Astra, model and limits review)
+
+| Finding | Response |
+|---|---|
+| 1. P2: `scripts/compare_modes.py` still defaulted to `gpt-5.4-mini` and 4 calls, so an evaluation could describe a different configuration from the demo | The script reads the model and call cap from `Settings.from_env()` (as the app does) and prints them once before the results. Blank `OPENAI_MODEL` or `MAX_MODEL_CALLS_PER_RUN` lines now also mean the defaults. Tests cover unset values, blank values and explicit overrides, with no network. Earlier results stay labelled with the model they were run on (`gpt-5.4-mini`, 2026-12-15). |
+| 2. P2: Adam's guide still said questions over 500 characters get 422 | The guide says 5000 and tells Adam to read `GET /api/topic` → `guardrails.max_question_chars` for the input limit and counter. A test checks the guide against `MAX_QUESTION_CHARS`. |
+| 3. P3: a model repeating a complete totals request was called until the cap (25 calls) | Extract retrieval ends after a tool response that covers every requested year. The 25-call ceiling is unchanged. A normal model run now makes 2 calls (interpret, one tool call) instead of 3. Tests: a repeating model makes 2 calls, coverage built over two calls ends at 3, and a model that never covers every year hits the cap and code fetches the totals. |
+| Demo configuration: an existing `.env` keeps the old three values | README upgrade note: remove or update only `OPENAI_MODEL`, `MAX_MODEL_CALLS_PER_RUN` and `MODEL_RUNS_PER_DAY`, then restart the backend. |
+
+Removing each fix fails at least one test: 3 for the retrieval stop, 1 each for the script's model and cap.
+
+## 31. Review response (Astra, model and limits re-review)
+
+| Finding | Response |
+|---|---|
+| 1. P2: the optional live checks read `OPENAI_MODEL` and `MAX_MODEL_CALLS_PER_RUN` themselves, so a blank value raised an error or sent an empty model name | Both OpenAI checks in `tests/test_live.py` take the client, model and cap from `Settings.from_env()`. An offline test runs both check bodies with a fake client, for blank and overridden values. |
+| 2. P3: the fake client stored a reference to the message list, so a test read a tool result the model never received | The fake client stores a copy of the messages at each call. The two-call test asserts that no request contained a tool result. The split-year test checks the third request, which carries the first tool result, for raw amounts. |
+
+Removing each fix fails at least one test.

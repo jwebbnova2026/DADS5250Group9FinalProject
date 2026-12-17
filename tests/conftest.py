@@ -93,7 +93,8 @@ class FakeModel:
         return self.moderation if self.moderation is not None else {"flagged": False, "categories": []}
 
     def complete(self, messages, tools=None, response_format=None):
-        self.requests.append({"messages": messages, "tools": tools, "response_format": response_format})
+        # A snapshot: the caller keeps appending to `messages`, and a test must see what this call received.
+        self.requests.append({"messages": list(messages), "tools": tools, "response_format": response_format})
         if not self.responses:
             raise AssertionError("FakeModel ran out of scripted responses")
         r = self.responses.pop(0)

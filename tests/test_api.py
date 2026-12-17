@@ -57,7 +57,7 @@ def test_paid_model_needs_an_invite(make_client):
     assert c.post("/api/invite", headers=h, json={"code": "wrong"}).status_code == 403
     assert c.post("/api/invite", headers=h, json={"code": "test-invite"}).json() == {"invited": True}
     second = ask(c, h)
-    assert second["mode"] == "model" and second["model_calls"] == 3
+    assert second["mode"] == "model" and second["model_calls"] == 2
     assert second["evidence_by"] == "model" and second["tool_fallback"] is False
 
 
@@ -80,6 +80,78 @@ def test_project_daily_limit_is_shared_and_there_is_no_per_account_quota(make_cl
     assert blocked["mode"] == "offline" and "daily limit of 3" in blocked["mode_note"]
     assert blocked["status"] == "answered"  # still answered, for free
     assert c.get("/api/me", headers=b).json()["model_runs_left_today"] == 0
+
+
+def test_with_no_daily_limit_model_runs_never_run_out(make_client):
+    """MODEL_RUNS_PER_DAY unset: no project-wide cap, but runs are still counted."""
+    c = make_client(runs_per_day=None, scripts=[MODEL_RUN] * 5)
+    h = login(c)
+    c.post("/api/invite", headers=h, json={"code": "test-invite"})
+    assert [ask(c, h)["mode"] for _ in range(5)] == ["model"] * 5
+    assert c.app.state.store.model_runs_today() == 5
+    assert c.get("/api/me", headers=h).json()["model_runs_left_today"] is None
+
+
+def no_local_env(monkeypatch):
+    """Settings.from_env without the developer's .env and without these variables."""
+    from app import main
+    monkeypatch.setattr(main, "load_dotenv", lambda *a, **k: None)
+    for var in ("OPENAI_MODEL", "MAX_MODEL_CALLS_PER_RUN", "MODEL_RUNS_PER_DAY"):
+        monkeypatch.delenv(var, raising=False)
+
+
+def test_default_model_and_limits(monkeypatch):
+    from app.main import Settings
+    no_local_env(monkeypatch)
+    for s in (Settings(), Settings.from_env()):
+        assert (s.openai_model, s.max_model_calls_per_run, s.model_runs_per_day) == ("gpt-5.4", 25, None)
+    for var in ("OPENAI_MODEL", "MAX_MODEL_CALLS_PER_RUN", "MODEL_RUNS_PER_DAY"):
+        monkeypatch.setenv(var, "")  # blank lines in .env mean the defaults too
+    s = Settings.from_env()
+    assert (s.openai_model, s.max_model_calls_per_run, s.model_runs_per_day) == ("gpt-5.4", 25, None)
+    monkeypatch.setenv("MODEL_RUNS_PER_DAY", "0")  # 0 still switches the model off
+    assert Settings.from_env().model_runs_per_day == 0
+    monkeypatch.setenv("MODEL_RUNS_PER_DAY", "12")
+    monkeypatch.setenv("OPENAI_MODEL", "gpt-5.4-mini")
+    monkeypatch.setenv("MAX_MODEL_CALLS_PER_RUN", "4")
+    s = Settings.from_env()
+    assert (s.openai_model, s.max_model_calls_per_run, s.model_runs_per_day) == ("gpt-5.4-mini", 4, 12)
+
+
+def test_the_mode_comparison_uses_the_apps_model_and_cap(monkeypatch, capsys):
+    """Astra model-and-limits review, P1: scripts/compare_modes.py reads Settings.from_env, no network."""
+    from scripts import compare_modes
+    no_local_env(monkeypatch)
+    assert compare_modes.model_config() == ("gpt-5.4", 25)
+    monkeypatch.setenv("OPENAI_MODEL", "gpt-5.4-mini")
+    monkeypatch.setenv("MAX_MODEL_CALLS_PER_RUN", "4")
+    assert compare_modes.model_config() == ("gpt-5.4-mini", 4)
+    monkeypatch.delenv("OPENAI_MODEL")
+    monkeypatch.delenv("MAX_MODEL_CALLS_PER_RUN")
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    clients, caps = [], []
+    monkeypatch.setattr(compare_modes.assistant, "OpenAIClient", lambda key, model: clients.append((key, model)) or object())
+    monkeypatch.setattr(compare_modes.assistant, "CappedModel",
+                        lambda client, cap: caps.append(cap) or type("M", (), {"calls": 0})())
+    monkeypatch.setattr(compare_modes.assistant, "run_question",
+                        lambda *a, **k: {"status": "unsupported", "message": "stub", "trace": []})
+    monkeypatch.setattr(compare_modes.sys, "argv", ["compare_modes.py", "--model"])
+    compare_modes.main()
+    out = capsys.readouterr().out
+    assert out.count("Model: gpt-5.4, capped at 25 calls per run") == 1
+    n = len(compare_modes.QUESTIONS)
+    assert clients == [("test-key", "gpt-5.4")] * n and caps == [25] * n
+
+
+def test_questions_up_to_5000_characters_are_accepted(make_client):
+    c = make_client()
+    h = login(c)
+    long_q = (REF_Q + " ") * (5000 // (len(REF_Q) + 1))
+    long_q = long_q + "x" * (5000 - len(long_q))
+    assert len(long_q) == 5000
+    assert c.post("/api/ask", headers=h, json={"question": long_q}).status_code == 200
+    assert c.post("/api/ask", headers=h, json={"question": long_q + "x"}).status_code == 422
+    assert c.get("/api/topic").json()["guardrails"]["max_question_chars"] == 5000
 
 
 def test_clarification_round_trip(make_client):
@@ -226,3 +298,28 @@ def test_unvalidated_tool_arguments_never_reach_the_trace(make_client):
     assert [t["arguments"] for t in calls] == ["rejected: not the tool's exact arguments"] * 2 + [{"fiscal_years": [2023]}]
     assert calls[1]["tool"] == "unknown tool" and "error" in calls[0]["result"]
     assert rep["status"] == "answered" and rep["evidence_by"] == "model" and "$5,733,901,617.00" in rep["answer"]
+
+
+@pytest.mark.parametrize("env,expected", [({"OPENAI_MODEL": "", "MAX_MODEL_CALLS_PER_RUN": ""}, ("gpt-5.4", 25)),
+                                          ({"OPENAI_MODEL": "gpt-5.4-mini", "MAX_MODEL_CALLS_PER_RUN": "4"}, ("gpt-5.4-mini", 4))])
+def test_the_optional_live_checks_use_the_apps_settings(monkeypatch, env, expected):
+    """Astra model-and-limits re-review, P2: the live checks' bodies run offline here with a fake client."""
+    from tests import test_live
+    from tests.conftest import FakeModel, interp, tool_call
+    no_local_env(monkeypatch)
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    for var, value in env.items():
+        monkeypatch.setenv(var, value)
+    made = []
+
+    def fake_client(key, model_name):
+        fake = FakeModel([interp(), tool_call()], moderation={"flagged": False, "categories": []})
+        made.append((key, model_name, fake))
+        return fake
+    monkeypatch.setattr(test_live.assistant, "OpenAIClient", fake_client)
+    caps = []
+    real_capped = test_live.assistant.CappedModel
+    monkeypatch.setattr(test_live.assistant, "CappedModel", lambda c, cap: caps.append(cap) or real_capped(c, cap))
+    test_live.test_moderation_endpoint_answers_with_an_explicit_result()
+    test_live.test_reference_question_with_real_model()
+    assert [(k, m) for k, m, _ in made] == [("test-key", expected[0])] * 2 and caps == [expected[1]]

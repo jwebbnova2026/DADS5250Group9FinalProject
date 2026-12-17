@@ -7,7 +7,7 @@ Owner of the frontend: Adam. Owner of the backend: John. The backend runs on the
 - Show figures exactly as the API returns them. Use `total_display` for text and `value` only to size chart bars. Do not round, add or re-compute.
 - Send `Authorization: Bearer <token>` on every call after sign-in. Bearer tokens, not cookies.
 - Errors come back as `{"detail": "..."}` with 401 (not signed in), 403 (bad invite code), 404 (not found, including another account's report), 409 (an old report's source extract has since changed) or 429 (too many failed sign-in or invite attempts; the `Retry-After` header, readable from the browser, gives the seconds to wait). Show `detail` to the user.
-- **Validation errors (422) are different:** `detail` is a list, such as `{"detail": [{"loc": ["body", "question"], "msg": "Value error, the question is empty once control and invisible characters are removed", ...}]}`. They are sent for an empty question, one made only of invisible or control characters, and one over 500 characters. Show `detail[0].msg`. A frontend can branch on `typeof detail === "string"`.
+- **Validation errors (422) are different:** `detail` is a list, such as `{"detail": [{"loc": ["body", "question"], "msg": "Value error, the question is empty once control and invisible characters are removed", ...}]}`. They are sent for an empty question, one made only of invisible or control characters, and one over 5000 characters. Show `detail[0].msg`. For the input limit and a character counter, read `GET /api/topic` → `guardrails.max_question_chars` (5000) rather than hard-coding a number. A frontend can branch on `typeof detail === "string"`.
 
 ## Guardrails (branch `expand-capabilities`, build step 5)
 
@@ -24,7 +24,7 @@ These run before the model, the daily model budget or any government tool. The f
 | Screen | Call | Notes |
 |---|---|---|
 | Sign in | `POST /api/login` `{"username","password"}` → `{"token","username","invited"}` | Demo accounts: `researcher_a` / `demo-pass-a`, `researcher_b` / `demo-pass-b` (fictitious, set in `.env`). |
-| Header / account | `GET /api/me` → `{"username","invited","model_configured","model_runs_left_today","max_model_calls_per_run"}` | Show "Model runs left today" if you like. |
+| Header / account | `GET /api/me` → `{"username","invited","model_configured","model_runs_left_today","max_model_calls_per_run"}` | `model_runs_left_today` is `null` when there is no daily limit (the default); show "Model runs left today" only when it is a number. |
 | Invite | `POST /api/invite` `{"code"}` → `{"invited": true}` | Unlocks paid model runs for that account. |
 | Topic card | `GET /api/topic` → `{"name","reference_question","source":{...}}` (no sign-in needed) | Show the program name, coverage and retrieval date. Pre-fill the question box with `reference_question`. |
 | Ask | `POST /api/ask` `{"question", "follow_up_to"?: report_id, "use_model"?: true}` → report | See "Report" below. May take 5–20 s in model mode, so show a spinner. |
@@ -187,7 +187,7 @@ Authorization: Bearer 6q9w...Uff8
   "clarification_question": null,
   "unsupported_reason": null,
   "mode": "model",
-  "mode_note": "Answered with gpt-5.4-mini, capped at 4 calls.",
+  "mode_note": "Answered with gpt-5.4, capped at 25 calls.",
   "request_plan": {
     "operation": "compare_places",
     "required_scopes": [

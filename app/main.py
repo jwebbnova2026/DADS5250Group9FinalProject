@@ -31,11 +31,11 @@ ROOT = Path(__file__).resolve().parents[1]
 @dataclass
 class Settings:
     openai_api_key: str = ""
-    openai_model: str = "gpt-5.4-mini"
+    openai_model: str = "gpt-5.4"
     demo_accounts: dict[str, str] = field(default_factory=dict)
     invite_code: str = ""
-    max_model_calls_per_run: int = 4
-    model_runs_per_day: int = 40
+    max_model_calls_per_run: int = 25
+    model_runs_per_day: int | None = None  # None: no daily limit; 0 switches the model off
     live_sources: bool = True  # kill switch for the government API tools (LIVE_SOURCES=off)
     govtools_mcp: bool = True  # call the tools through our MCP server (GOVTOOLS_MCP=off: import them directly)
     max_tool_calls_per_run: int = 6
@@ -54,11 +54,11 @@ class Settings:
         db = os.getenv("DB_PATH", "var/app.db")
         return cls(
             openai_api_key=os.getenv("OPENAI_API_KEY", "").strip(),
-            openai_model=os.getenv("OPENAI_MODEL", "gpt-5.4-mini").strip(),
+            openai_model=(os.getenv("OPENAI_MODEL", "").strip() or "gpt-5.4"),
             demo_accounts=accounts,
             invite_code=os.getenv("INVITE_CODE", "").strip(),
-            max_model_calls_per_run=int(os.getenv("MAX_MODEL_CALLS_PER_RUN", "4")),
-            model_runs_per_day=int(os.getenv("MODEL_RUNS_PER_DAY", "40")),
+            max_model_calls_per_run=int(os.getenv("MAX_MODEL_CALLS_PER_RUN", "").strip() or "25"),
+            model_runs_per_day=_optional_int(os.getenv("MODEL_RUNS_PER_DAY", "")),
             live_sources=os.getenv("LIVE_SOURCES", "on").strip().lower() not in ("off", "0", "false", "no"),
             govtools_mcp=os.getenv("GOVTOOLS_MCP", "on").strip().lower() not in ("off", "0", "false", "no"),
             max_tool_calls_per_run=int(os.getenv("MAX_TOOL_CALLS_PER_RUN", "6")),
@@ -66,6 +66,15 @@ class Settings:
             allowed_origins=[o.strip() for o in os.getenv("ALLOWED_ORIGINS", "*").split(",") if o.strip()],
             db_path=db if Path(db).is_absolute() else str(ROOT / db),
         )
+
+
+def _optional_int(raw: str) -> int | None:
+    """An optional limit: unset or empty means no limit."""
+    raw = raw.strip()
+    return int(raw) if raw else None
+
+
+MAX_QUESTION_CHARS = 5000
 
 
 class LoginIn(BaseModel):
@@ -78,7 +87,7 @@ class InviteIn(BaseModel):
 
 
 class AskIn(BaseModel):
-    question: str = Field(min_length=1, max_length=500)
+    question: str = Field(min_length=1, max_length=MAX_QUESTION_CHARS)
     follow_up_to: str | None = Field(default=None, description="report_id of a clarification this question answers")
     use_model: bool = Field(default=True, description="false forces the free offline interpreter")
 
@@ -250,7 +259,8 @@ def create_app(settings: Settings | None = None, dataset: data.Dataset | None = 
     def me(user: dict = Depends(current_user)):
         return {"username": user["username"], "invited": user["invited"],
                 "model_configured": bool(settings.openai_api_key),
-                "model_runs_left_today": max(0, settings.model_runs_per_day - store.model_runs_today()),
+                "model_runs_left_today": (None if settings.model_runs_per_day is None
+                                          else max(0, settings.model_runs_per_day - store.model_runs_today())),
                 "max_model_calls_per_run": settings.max_model_calls_per_run}
 
     @app.post("/api/invite")
@@ -274,7 +284,7 @@ def create_app(settings: Settings | None = None, dataset: data.Dataset | None = 
                                  "first_fiscal_year": assistant.FIRST_LIVE_FY,
                                  "last_fiscal_year": assistant.last_complete_fy(),
                                  "max_requests_per_question": settings.max_tool_calls_per_run},
-                "guardrails": {"max_question_chars": 500, "topic_gate": True,
+                "guardrails": {"max_question_chars": MAX_QUESTION_CHARS, "topic_gate": True,
                                "moderation": bool(settings.openai_api_key),
                                "failed_attempts_per_15_minutes": attempts.limit}}
 
@@ -314,7 +324,8 @@ def create_app(settings: Settings | None = None, dataset: data.Dataset | None = 
             mode, note = "offline", "No OPENAI_API_KEY is set on the backend, so the free offline interpreter answered."
         elif not user["invited"]:
             mode, note = "offline", "This account has not redeemed an invite, so the free offline interpreter answered."
-        elif store.model_runs_today() >= settings.model_runs_per_day:  # checked before anything goes to OpenAI
+        elif (settings.model_runs_per_day is not None  # checked before anything goes to OpenAI
+              and store.model_runs_today() >= settings.model_runs_per_day):
             mode, note = "offline", (f"The project's daily limit of {settings.model_runs_per_day} model runs is used up, "
                                      "so the free offline interpreter answered.")
         else:

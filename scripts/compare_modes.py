@@ -4,20 +4,19 @@
     python scripts/compare_modes.py --model    # also the paid model: one run per question
 
 Prints a table for the course report: what each mode did with each question.
-Each model run is capped at MAX_MODEL_CALLS_PER_RUN calls. With --model this makes
-len(QUESTIONS) paid runs (a few cents in total with a mini model).
+The model and the per-run call cap are the app's own settings (Settings.from_env: OPENAI_MODEL,
+MAX_MODEL_CALLS_PER_RUN), printed once before the results. With --model this makes
+len(QUESTIONS) paid runs.
 """
 
-import os
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from dotenv import load_dotenv  # noqa: E402
-
 from app import assistant, data  # noqa: E402
+from app.main import Settings  # noqa: E402
 
 QUESTIONS = [
     ("reference", "How much did the federal government obligate for the Drinking Water State Revolving Fund in FY2022 and FY2023?"),
@@ -40,18 +39,27 @@ def summarize(r: dict) -> str:
     return f"{r['status']}: {r['message'][:90]}"
 
 
+def model_config(settings: Settings | None = None) -> tuple[str, int]:
+    """The model and per-run call cap the app itself would use."""
+    settings = settings or Settings.from_env()
+    return settings.openai_model, settings.max_model_calls_per_run
+
+
 def main() -> None:
-    load_dotenv(ROOT / ".env")
+    settings = Settings.from_env()  # loads .env the same way the app does
     use_model = "--model" in sys.argv
-    if use_model and not os.getenv("OPENAI_API_KEY"):
+    if use_model and not settings.openai_api_key:
         sys.exit("Set OPENAI_API_KEY in .env to use --model.")
+    model_name, cap = model_config(settings)
+    if use_model:
+        print(f"Model: {model_name}, capped at {cap} calls per run (the app's settings).")
     ds = data.default_dataset()
     for kind, q in QUESTIONS:
         print(f"\n[{kind}] {q}")
         print("  offline:", summarize(assistant.run_question(q, ds)))
         if use_model:
-            client = assistant.OpenAIClient(os.environ["OPENAI_API_KEY"], os.getenv("OPENAI_MODEL", "gpt-5.4-mini"))
-            model = assistant.CappedModel(client, int(os.getenv("MAX_MODEL_CALLS_PER_RUN", "4")))
+            client = assistant.OpenAIClient(settings.openai_api_key, model_name)
+            model = assistant.CappedModel(client, cap)
             r = assistant.run_question(q, ds, model)
             print("  model:  ", summarize(r), f"[{model.calls} calls]")
             if r.get("answer"):

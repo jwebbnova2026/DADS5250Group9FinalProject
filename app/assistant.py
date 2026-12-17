@@ -1058,6 +1058,8 @@ def run_question(question: str, ds: data.Dataset, model: CappedModel | None = No
                     if c["name"] == "get_fiscal_year_totals" and checked:
                         covered |= set(checked)
                     messages.append({"role": "tool", "tool_call_id": c["id"], "content": json.dumps(result)})
+                if set(years) <= covered:
+                    break  # every requested year is retrieved: no further model call is needed
         except CallCapReached as e:
             trace.append({"step": "retrieve", "by": "model", "stopped": str(e)})
 
