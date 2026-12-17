@@ -227,9 +227,10 @@ def _comparison(plan: RequestPlan, obs: list[dict]) -> dict | None:
                 "direction": direction, "difference": str(abs(diff)), "difference_display": data.money(abs(diff))}
     direction = "rose" if diff > 0 else "fell" if diff < 0 else "unchanged"
     pct = (diff / a * 100).quantize(Decimal("0.1")) if a > 0 else None  # no percentage from zero or below
+    percent = None if pct is None else str(pct)
     return {"type": "over_time", "from": obs[0]["observation_id"], "to": obs[1]["observation_id"],
             "direction": direction, "difference": str(abs(diff)), "difference_display": data.money(abs(diff)),
-            "percent_change": None if pct is None else str(pct)}
+            "percent_change": percent, "percent_change_display": None if percent is None else f"{percent}%"}
 
 
 def _answer(plan: RequestPlan, obs: list[dict], comparison: dict | None) -> str:
@@ -287,7 +288,8 @@ def _chart(plan: RequestPlan, obs: list[dict]) -> dict | None:
         return None
     return {"type": "bar", "x_label": x, "y_label": "Obligations (USD)",
             "bars": [{"label": label, "observation_id": o["observation_id"], "value": float(o["_amount"]),
-                      "amount": o["amount"], "check_status": o["check"]["status"]}
+                      "amount": o["amount"], "amount_display": o["amount_display"],
+                      "check_status": o["check"]["status"]}
                      for label, o in zip(labels, obs)]}
 
 
