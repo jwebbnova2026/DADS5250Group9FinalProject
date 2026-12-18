@@ -1,4 +1,4 @@
-"""The backend test page renders and opens both report kinds (Astra step 3 review, finding 3).
+"""The backend test page renders and opens both report kinds.
 
 The page's own JavaScript runs in Node against real API responses from the test client. Skipped
 when Node is not installed; offline either way.
@@ -90,7 +90,7 @@ def test_extract_reports_still_open_their_transactions(make_client):
 
 
 def test_a_failed_cross_check_page_prints_no_remaining_figure(make_client):
-    """Re-review finding 3: the page said "no figures are shown" and then printed California's amount."""
+    """The page said "no figures are shown" and then printed California's amount."""
     c = make_client(live=True, transport=OffByOneDollar())
     h = login(c)
     rep = ask(c, h, ADAM_Q)
@@ -108,7 +108,7 @@ def test_extract_reports_count_their_tool_calls_from_the_trace(make_client):
 
 
 def test_a_replayed_report_says_it_is_a_recording(make_client):
-    """Step 4 re-review: recorded evidence is labelled on the answer and on the opened citation."""
+    """Recorded evidence is labelled on the answer and on the opened citation."""
     c = make_client(live=True)  # replays tests/fixtures/usaspending
     h = login(c)
     rep = ask(c, h, CWSRF_Q)
@@ -140,7 +140,7 @@ def older_saved_report(c):
 
 
 def test_an_older_report_keeps_its_unknown_flag_and_neutral_wording(make_client):
-    """Step 4 review 3: a missing flag stays unknown (null in the detail), never reads as a fresh retrieval."""
+    """A missing flag stays unknown (null in the detail), never reads as a fresh retrieval."""
     c = make_client()
     h = login(c)
     rep = older_saved_report(c)

@@ -1,4 +1,4 @@
-"""FastAPI's MCP client for our govtools server (expansion plan section 7, build step 4).
+"""FastAPI's MCP client for our govtools server (expansion plan section 7).
 
 McpTools starts `python -m govtools.mcp_server` as a stdio subprocess on first use and keeps one MCP
 session open on a background event loop, so FastAPI's synchronous request handlers can call it

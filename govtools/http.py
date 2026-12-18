@@ -1,6 +1,6 @@
 """The only way the tools reach the network (expansion plan sections 7 and 10).
 
-Guardrails, applied the same way whether the app calls the tools directly or (from build step 4)
+Guardrails, applied the same way whether the app calls the tools directly or
 through our MCP server:
 - Endpoint allowlist: a request goes only to an exact (method, URL) pair in ALLOWED, or (GET) to a
   page on the curated context list (govtools/sources.json), which must be https on a .gov host.

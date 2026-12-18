@@ -1,4 +1,4 @@
-"""USAspending tools (expansion plan section 7, build step 3).
+"""USAspending tools (expansion plan section 7).
 
 get_obligations(scope) fetches one scope's obligations from the spending-over-time search and
 returns the saved request and the raw response as Evidence. Amounts stay in the Evidence, which

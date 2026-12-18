@@ -1,4 +1,4 @@
-"""Our MCP server over govtools, and FastAPI as its client (expansion plan section 7, build step 4).
+"""Our MCP server over govtools, and FastAPI as its client (expansion plan section 7).
 
 Offline: the server runs in-process (an in-memory MCP session) or as a stdio subprocess that
 replays the recorded responses (GOVTOOLS_REPLAY); neither touches the network.
@@ -227,7 +227,7 @@ def test_the_last_allowed_model_call_still_answers(make_client):
     assert rep["mode"] == "model" and rep["model_calls"] == 1 and rep["status"] == "answered"
 
 
-# ---------------------------------------------------------------- step 4 review (section 24)
+# ---------------------------------------------------------------- request counting through the server
 
 class Counting(RecordedTransport):
     """Recorded responses, counting every request that reaches the transport; `delay` makes it slow."""
@@ -262,7 +262,7 @@ def no_network(monkeypatch):
     ("program", {"recipient_type": "county"}),
 ])
 def test_an_mcp_scope_with_an_unknown_field_is_refused_with_no_request(where, extra):
-    """Review finding 1: a field the request cannot express fails validation instead of being dropped."""
+    """A field the request cannot express fails validation instead of being dropped."""
     t = Counting()
     args = scope(states=["CA"]).model_dump()
     (args if where == "scope" else args[where]).update(extra)
@@ -294,14 +294,14 @@ def ask_offline(app, q):
         if rep["status"] == "answered":
             detail = c.get(f"/api/reports/{rep['report_id']}/citations/C1", headers=h).json()
             rep["retrieved"] = detail["retrieved_at_utc"]
-            # Step 4 re-review: every replayed answer says so, in the report, its citations and the detail.
+            # Every replayed answer says so, in the report, its citations and the detail.
             assert rep["replayed"] is True and detail["replayed"] is True
             assert all(cite["replayed"] is True for cite in rep["citations"])
         return rep, c.get("/api/topic").json()["live_sources"]
 
 
 def test_replay_runs_the_real_mcp_server_on_recorded_responses(tmp_path, no_network):
-    """Review finding 2: the app's own factory passes GOVTOOLS_REPLAY to the server it starts."""
+    """The app's own factory passes GOVTOOLS_REPLAY to the server it starts."""
     rep, src = ask_offline(create_app(replay_settings(tmp_path)), "DWSRF obligations to recipients in California in FY2023")
     assert rep["status"] == "answered" and [t["via"] for t in tool_calls(rep)] == ["mcp"]
     assert rep["observations"][0]["amount"] == "313116922.00" and src["via"] == "mcp" and no_network == []
@@ -376,7 +376,7 @@ def test_replay_is_read_from_the_environment(monkeypatch):
 
 
 def test_a_request_that_times_out_after_dispatch_is_not_sent_again():
-    """Review finding 3: the server may already have asked USAspending, so neither path retries it."""
+    """The server may already have asked USAspending, so neither path retries it."""
     slow = Counting(delay=1.5)
     tools = FallbackTools(McpTools(build_server(slow), timeout=0.5), DirectTools(slow))
     try:
@@ -415,7 +415,7 @@ def mcp_threads():
 
 
 def test_close_stops_the_event_loop_thread_and_can_repeat():
-    """Review finding 4: repeated start/close cycles leave no thread or open loop behind."""
+    """Repeated start/close cycles leave no thread or open loop behind."""
     before = mcp_threads()
     for _ in range(3):
         tools = in_process()

@@ -1,4 +1,4 @@
-"""Input guardrails (expansion plan section 10, build step 5).
+"""Input guardrails (expansion plan section 10).
 
 They run in this order on every question, before the model, the daily model-run budget or any
 government tool is used:
