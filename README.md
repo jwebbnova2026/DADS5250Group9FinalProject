@@ -108,7 +108,7 @@ app/static/        backend test page (not the product UI)
 data/              dated extract, source.json, verification.json, candidate_topics.json
 scripts/           fetch_extract, verify_totals, compare_modes, record_usaspending, record_context (test fixtures)
 tests/             offline tests (+ test_live.py, skipped by default); tests/fixtures/ holds recorded API responses
-docs/              API handoff for Lovable, design (expansion_plan.md), course report draft, demo outline
+docs/              API handoff for Lovable, design (expansion_plan.md), demo outline
 ```
 
 `data/candidate_topics.json` copies the earlier build's 12 *provisional, unverified* topic mappings. It is used only to name a known program when someone asks about one that is not loaded.
