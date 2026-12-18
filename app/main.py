@@ -80,9 +80,9 @@ def _optional_int(raw: str) -> int | None:
 MAX_QUESTION_CHARS = 5000
 
 # explain_report_id: bounded phrases about the reader, the style or the meaning of a term, which never change
-# the figures (Astra review of grounded explanations, finding 5). Each is removed alone, never the rest of the
+# the figures. Each is removed alone, never the rest of the
 # question, so a data change written after one ("for a beginner using outlays instead") is still read
-# (re-review, finding 2). A request to define outlays is not a request to use them.
+#. A request to define outlays is not a request to use them.
 _TERM = r"(?:an? |the )?(?:obligations?|outlays?|commitments?|payments?|fiscal years?|state revolving funds?|allotments?|srfs?)"
 DEFINITION = re.compile(
     rf"\bwhat {_TERM} (?:is|are|means?)\b|\bwhat (?:is|are) {_TERM}(?=[\s?.!,]|$)|\b(?:the )?difference between {_TERM} "
@@ -100,7 +100,7 @@ AUDIENCE_OR_STYLE = re.compile(
 
 def without_style(question: str) -> str:
     """The request without its bounded wording about a term, the reader or the style. The scope and premise
-    checks read this (Astra review 5); moderation and the model receive the request as asked."""
+    checks read this; moderation and the model receive the request as asked."""
     straight = question.translate(str.maketrans({"\u2018": "'", "\u2019": "'"}))
     return AUDIENCE_OR_STYLE.sub(" ", DEFINITION.sub(" ", straight))
 

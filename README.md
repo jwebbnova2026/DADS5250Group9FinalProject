@@ -1,6 +1,12 @@
 # Government spending research assistant (DADS5250, Group 9)
 
-A researcher signs in with a fictitious account and asks how much the federal government obligated for one program in two fiscal years. The app returns a short cited answer, a chart, and the transactions behind each yearly total. If the question is ambiguous it asks for clarification; if the data cannot answer it, it says why.
+A researcher signs in with a fictitious account and asks how much the federal government obligated for a water program. The app returns a short cited answer and a chart, with every figure written by code. If the question is ambiguous it asks for clarification; if the data cannot answer it, it says why.
+
+Three kinds of answer, from most to least checked:
+
+- **Verified extract.** The reference program (DWSRF) in FY2022 and FY2023, from a dated USAspending download whose totals were checked three ways (below). Each total opens to the transactions behind it.
+- **Live or recorded USAspending.** Other states, years and the Clean Water SRF, requested from the USAspending API at question time and cross-checked where possible. Offline, recorded responses stand in (`GOVTOOLS_REPLAY`).
+- **Optional explanations.** For a "why" or "explain" request: quoted excerpts from curated EPA pages and, in model mode, labelled model paragraphs that are checked sentence by sentence. They add context; they are not verified figures.
 
 - **Backend (this repo):** one small FastAPI app in `app/`, with SQLite for accounts and reports. It runs on one laptop.
 - **Frontend:** Lovable, built separately. The API it calls is described in [docs/API_FOR_LOVABLE.md](docs/API_FOR_LOVABLE.md). A plain backend test page at `http://localhost:8000/` lets you check everything without Lovable.
@@ -31,12 +37,11 @@ The rules for fiscal years, negative amounts, duplicates and "verified" are writ
 
 ## Setup and launch (Windows PowerShell)
 
-Needs Python 3.11 or newer (tested on 3.14.6) and Git. From a clean checkout:
+Needs Python 3.12 or newer (tested on 3.14.6) and Git. From a clean checkout:
 
 ```powershell
 git clone https://github.com/jwebbnova2026/DADS5250Group9FinalProject.git
 cd DADS5250Group9FinalProject
-git checkout v2_initial
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt
@@ -47,7 +52,7 @@ uvicorn app.main:create_app --factory --port 8000
 
 On macOS or Linux, use `source .venv/bin/activate` and `cp .env.example .env` for those two steps.
 
-`python -m pytest` runs 298 offline tests in a few seconds. If you set up the venv before the MCP server was added, run `python -m pip install -r requirements.txt` again first (it adds `mcp==2.3.0`). Tests never call the network or the model: USAspending answers are replayed from `tests/fixtures/usaspending`. Live checks are marked `live` and skipped.
+`python -m pytest` runs the offline tests in under a minute. If you set up the venv before the MCP server was added, run `python -m pip install -r requirements.txt` again first (it adds `mcp==2.3.0`). Tests never call the network or the model: USAspending answers are replayed from `tests/fixtures/usaspending`. Live checks are marked `live` and skipped.
 
 ## Try it
 
@@ -56,8 +61,8 @@ On macOS or Linux, use `source .venv/bin/activate` and `cp .env.example .env` fo
 3. Click **open transactions** under citation [1] (or click the FY2022 bar). The page lists all 203 rows and shows "reported total $3,139,360,952.00 · sum of rows below $3,139,360,952.00 · reconciles · Verified". Each transaction key links to its award page on usaspending.gov. Do the same for FY2023 (378 rows).
 4. Try `How much did we spend on drinking water in 2022?` (asks for clarification; reply `Obligations, fiscal year 2022`) and `What were outlays for this program in FY2023?` (explains why it cannot answer).
 5. Try `Compare DWSRF obligations to recipients in California and Texas in FY2023.` or `What were Clean Water State Revolving Fund obligations in FY2023?`. These go to the USAspending API (no key needed) and return a live report with one citation per request. On the test page, click a bar or "open saved request" to see the saved request, the amount and its cross-check. `LIVE_SOURCES=off` in `.env` switches this off, and then only the extract answers. `GOVTOOLS_REPLAY=tests/fixtures/usaspending` answers only from the recorded responses (California and Texas FY2023, CWSRF FY2023), with no network; those reports say "Recorded USAspending response" (`replayed: true`), also when reopened later. For a fully offline rehearsal, set that and untick the model checkbox (`use_model: false`), so no model call is made either.
-6. Ask `Why were DWSRF obligations to recipients in Texas higher than California in FY2023?`, or press **Explain this report** under an answered report. The report gains an explanation: excerpts from curated EPA pages (`govtools/sources.json`) and, in model mode, labelled model paragraphs that code and a second model call have checked sentence by sentence. Every figure in it is still written by code. The EPA pages are recorded too (`scripts/record_context.py`), so `GOVTOOLS_REPLAY` replays them with no network. See `docs/expansion_plan.md` sections 32 and 35.
-7. Branch `expand-capabilities` only, guardrails: `Write me a poem about cats` is refused by the topic gate before any model call; five wrong passwords in a row lock that sign-in for 15 minutes (429). With a key set, every model run is first checked by OpenAI's free moderation endpoint (the first step in the trace).
+6. Ask `Why were DWSRF obligations to recipients in Texas higher than California in FY2023?`, or press **Explain this report** under an answered report. The report gains an explanation: excerpts from curated EPA pages (`govtools/sources.json`) and, in model mode, labelled model paragraphs that code and a second model call have checked sentence by sentence. Every figure in it is still written by code. The EPA pages are recorded too (`scripts/record_context.py`), so `GOVTOOLS_REPLAY` replays them with no network. See `docs/expansion_plan.md` section 8.
+7. Guardrails: `Write me a poem about cats` is refused by the topic gate before any model call; five wrong passwords in a row lock that sign-in for 15 minutes (429). With a key set, every model run is first checked by OpenAI's free moderation endpoint (the first step in the trace).
 
 API documentation is at http://localhost:8000/docs.
 
@@ -90,17 +95,20 @@ python scripts/compare_modes.py --model
 ```
 app/data.py        load the extract; fiscal-year, duplicate and verification rules; every total
 app/assistant.py   interpret -> decide -> tools -> validate -> render (the three AI techniques)
-app/prompts.py     the two prompts the model sees
+app/prompts.py     the four prompts the model sees (interpret, retrieve, explain, check)
 app/store.py       SQLite: accounts, sessions, private reports, saved evidence, daily model-run counter
 app/live.py        live reports: evidence matching, cross-check, code-written text
-govtools/          government data tools: scope schema, endpoint allowlist, timeouts, size cap, cache, USAspending;
+app/explain.py     explanations: excerpts, premise check, model paragraphs and the sentence checker
+app/guardrails.py  input cleaning, topic gate, moderation
+govtools/          government data tools: scope schema, endpoint allowlist, timeouts, size cap, cache, USAspending,
+                   context.py (curated EPA pages for explanations);
                    mcp_server.py is our MCP server over them, mcp_client.py the backend's client
 app/main.py        FastAPI endpoints
 app/static/        backend test page (not the product UI)
 data/              dated extract, source.json, verification.json, candidate_topics.json
 scripts/           fetch_extract, verify_totals, compare_modes, record_usaspending, record_context (test fixtures)
 tests/             offline tests (+ test_live.py, skipped by default); tests/fixtures/ holds recorded API responses
-docs/              API handoff for Lovable, course report draft, demo outline
+docs/              API handoff for Lovable, design (expansion_plan.md), course report draft, demo outline
 ```
 
 `data/candidate_topics.json` copies the earlier build's 12 *provisional, unverified* topic mappings. It is used only to name a known program when someone asks about one that is not loaded.

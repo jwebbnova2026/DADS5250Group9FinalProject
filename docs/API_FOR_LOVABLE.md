@@ -444,9 +444,9 @@ A fall from $40,000,000.00 to $10,000,000.00 gives `"percent_change": "-75.0"` a
 - USAspending returns amounts as JSON numbers (`313116922.0`). The backend parses them with `parse_float=Decimal` and stores exact strings. The full raw response is saved in the `evidence` table, and `response_sha256` is the hash of those saved bytes.
 - `response_messages` are USAspending's general notices, copied as returned and shortened here.
 
-## Explanations (branch `grounded-explanations`, for review)
+## Explanations
 
-A researcher can ask **why** figures are what they are ("Why were DWSRF obligations to recipients in Texas higher than California in FY2023?") or ask for them **in plain English**. The report then carries an optional **`explanation`** object next to the usual answer. The figures, chart and citations are exactly as before. Design: `docs/expansion_plan.md` sections 32 to 38.
+A researcher can ask **why** figures are what they are ("Why were DWSRF obligations to recipients in Texas higher than California in FY2023?") or ask for them **in plain English**. The report then carries an optional **`explanation`** object next to the usual answer. The figures, chart and citations are exactly as before. Design: `docs/expansion_plan.md` section 8.
 
 **Which reports have it.** Only answered reports for a "why" or "explain" request. Lookups, clarifications, refusals and every report saved before this change have no `explanation` field. Treat a missing field and `null` the same way: show nothing.
 
@@ -483,7 +483,7 @@ The response is a **new report** (new `report_id`) with the same figures, chart 
 
 | `kind` | Written by | What it is |
 |---|---|---|
-| `correction` | code | For a why or an explain request: the question's premise is wrong ("Explain the decline" when obligations rose, "Why was FY2023 lower than FY2022?") or unclear, states a size of change ("doubled", "by 50%", "sharply"), or reads the years backwards ("from FY2023 to FY2022"). It states the actual comparison and asks the researcher to rephrase. No model call is made, and no other explanation follows except the limits |
+| `correction` | code | For a why or an explain request: the question's premise is wrong ("Explain the decline" when obligations rose, "Why was FY2023 lower than FY2022?") or unclear, states a size of change ("doubled", "by 50%", "sharply"), or reads the years backwards ("from FY2023 to FY2022"). It states the actual comparison and asks the researcher to rephrase. A correction skips the explanation calls (writer and sentence check) and EPA context retrieval, and no other explanation follows except the limits. On a selected report it makes no model call; a new question may already have used a planning call and spending requests to get the figures it corrects against |
 | `figures` | code | The figures the explanation discusses, each as a complete sentence with its amount, citation markers (both sides of a comparison) and verification or cross-check status |
 | `agency` | code | The agency excerpts the model chose as relevant, quoted word for word with agency, page title and date. The model does not paraphrase the agency |
 | `interpretation` | model | A short plain-English reading, checked twice. Code checks that it cites the chosen facts or excerpts, has no digits, amounts or amount words, does not claim the data was verified, and names another place or program only where a cited excerpt does. It may name a possible factor in hedged words ("may have contributed") only when the checker quotes the cited agency excerpt that describes it, and states a cause as fact only with an approved passage. Then a second model call checks each sentence against only what the paragraph cites. The paragraph is shown only if every sentence is supported |

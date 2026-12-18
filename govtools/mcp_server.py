@@ -1,4 +1,4 @@
-"""Our read-only MCP server over govtools (expansion plan section 7, build step 4).
+"""Our read-only MCP server over govtools (expansion plan section 7).
 
     python -m govtools.mcp_server            # stdio; FastAPI starts it and connects as a client
 

@@ -1,4 +1,4 @@
-"""The two prompts the model sees. Kept in one file so the report can quote them.
+"""The four prompts the model sees (INTERPRET, RETRIEVE, EXPLAIN, CHECK). Kept in one file so the report can quote them.
 
 Technique 1 (prompt engineering for clarification) is INTERPRET_PROMPT: explicit
 rules for when to ask and which clarification reason applies, plus few-shot examples.
@@ -6,9 +6,11 @@ The application writes the clarifying question itself from that reason.
 Technique 2 (structured output) is the JSON schema in assistant.INTERPRETATION_SCHEMA
 that the same call must follow.
 Technique 3 (tool calling) is RETRIEVE_PROMPT plus assistant.TOOLS.
-Grounded explanations (expansion plan sections 32 and 33) use EXPLAIN_PROMPT with the JSON schema in
+Grounded explanations (expansion plan section 8) use EXPLAIN_PROMPT with the JSON schema in
 explain.EXPLAIN_SCHEMA: the model chooses facts and excerpts and writes a labelled interpretation;
-code states the facts, quotes the excerpts and checks the interpretation (sections 32 and 33).
+code states the facts, quotes the excerpts and checks the interpretation. CHECK_PROMPT, with
+explain.CHECK_SCHEMA, is a second call that gives each interpretation sentence one verdict and quotes
+its source (section 8).
 """
 
 INTERPRET_PROMPT = """\

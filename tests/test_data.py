@@ -89,7 +89,7 @@ def test_missing_check_says_what_is_missing(make_dataset):
     assert "No independent check" in s["verification_note"]
 
 
-def test_check_that_disagrees_is_explained(make_dataset, tmp_path):
+def test_check_that_disagrees_is_explained(make_dataset):
     rows = [row("K1", "2022-03-01", "100.00")]
     ds = make_dataset(rows, verification=None)
     ver = {"extract_sha256": ds.extract_sha256, "checked_at_utc": "2026-12-15",
@@ -100,9 +100,8 @@ def test_check_that_disagrees_is_explained(make_dataset, tmp_path):
 
 
 def _real_with_check(tmp_path, **changes):
-    """The real extract with a doctored copy of its verification record (Astra review, P2)."""
+    """The real extract with a doctored copy of its verification record."""
     import json
-    import shutil
     ver = json.loads(data.VERIFICATION.read_text(encoding="utf-8"))
     ver["years"]["2022"].update(changes)
     path = tmp_path / "verification.json"
