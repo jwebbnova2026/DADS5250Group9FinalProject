@@ -6,7 +6,7 @@ Owner of the frontend: Adam. Owner of the backend: John. The backend runs on the
 - Never put keys in Lovable. The OpenAI key and the invite code live only in the backend `.env`. The user types the invite code; the frontend just forwards it.
 - Show figures exactly as the API returns them. Use `total_display` for text and `value` only to size chart bars. Do not round, add or re-compute.
 - Send `Authorization: Bearer <token>` on every call after sign-in. Bearer tokens, not cookies.
-- Errors come back as `{"detail": "..."}` with 401 (not signed in), 403 (bad invite code), 404 (not found, including another account's report), 409 (an old report's source extract has since changed) or 429 (too many failed sign-in or invite attempts; the `Retry-After` header, readable from the browser, gives the seconds to wait). Show `detail` to the user.
+- Errors come back as `{"detail": "..."}` with 401 (not signed in), 403 (bad invite code), 400 (`follow_up_to` and `explain_report_id` sent together), 404 (not found, including another account's report), 409 (an old report's source extract has since changed) or 429 (too many failed sign-in or invite attempts; the `Retry-After` header, readable from the browser, gives the seconds to wait). Show `detail` to the user.
 - **Validation errors (422) are different:** `detail` is a list, such as `{"detail": [{"loc": ["body", "question"], "msg": "Value error, the question is empty once control and invisible characters are removed", ...}]}`. They are sent for an empty question, one made only of invisible or control characters, and one over 5000 characters. Show `detail[0].msg`. For the input limit and a character counter, read `GET /api/topic` → `guardrails.max_question_chars` (5000) rather than hard-coding a number. A frontend can branch on `typeof detail === "string"`.
 
 ## Guardrails
@@ -27,7 +27,7 @@ These run before the model, the daily model budget or any government tool. The f
 | Header / account | `GET /api/me` → `{"username","invited","model_configured","model_runs_left_today","max_model_calls_per_run"}` | `model_runs_left_today` is `null` when there is no daily limit (the default); show "Model runs left today" only when it is a number. |
 | Invite | `POST /api/invite` `{"code"}` → `{"invited": true}` | Unlocks paid model runs for that account. |
 | Topic card | `GET /api/topic` → `{"name","reference_question","source":{...},"live_sources":{...},"guardrails":{...}}` (no sign-in needed) | See "Topic card" below. Pre-fill the question box with `reference_question`. |
-| Ask | `POST /api/ask` `{"question", "follow_up_to"?: report_id, "use_model"?: true}` → report | See "Report" below. Show a spinner. A model answer or a live answer can take from a few seconds to over a minute: each model call may take up to 60 s, and a live answer makes up to 6 USAspending requests of up to 20 s each. Do not time the request out early. |
+| Ask | `POST /api/ask` `{"question", "follow_up_to"?: report_id, "use_model"?: true, "explain_report_id"?: report_id}` → report | See "Report" below. Show a spinner. A model answer or a live answer can take from a few seconds to over a minute: each model call may take up to 60 s, and a live answer makes up to 6 USAspending requests of up to 20 s each. Do not time the request out early. `explain_report_id` asks for an explanation of an answered report (see "Explanations"). |
 | History | `GET /api/reports` → `{"reports":[{"report_id","created_at","question","status"}]}` | Only the signed-in account's reports. |
 | Open old report | `GET /api/reports/{report_id}` → report | An extract report carries `source_current` (always true on the first answer, rechecked when reopened). If it is false, the data file changed after this report was made: show a notice and offer "Ask again". Its year details return 409. Live reports have no `source_current`. |
 | Verify a year | `GET /api/reports/{report_id}/years/{fiscal_year}` → year detail | Call when the user clicks a bar or a citation. Path is given in `citations[].detail_path`. |
@@ -55,6 +55,8 @@ Then branch on `status` (extract reports):
 - `"answered"`: show `answer` (it contains `[1]`, `[2]` markers that match `citations[].id`), the chart from `chart.bars` (in a live report `chart` can be `null` even when answered; see "Chart bar fields"), and the citations list. Clicking bar *or* citation calls `detail_path`.
 - `"needs_clarification"`: show `clarification_question` and a reply box. Send the reply as a new `POST /api/ask` with `follow_up_to` set to this `report_id`.
 - `"unsupported"`: show `unsupported_reason`. There are no figures, so no chart.
+
+If the report has an `explanation` object (only "why" and "explain" requests), show it below the answer; see "Explanations". Older reports and lookups have none.
 
 Also show `mode_note` in small text: whether the model or the free offline interpreter answered, and why. `trace` is a "How this answer was produced" panel for the demo: interpretation JSON, plan check, and tool calls. Render `trace` collapsed, as formatted JSON. Extract reports also have `evidence_by`: `"model"` when the model's own tool calls retrieved every year, `"code"` when code retrieved them, and `null` when nothing was retrieved (a clarification or a refusal). Show who retrieved the evidence only when `evidence_by` is `"model"` or `"code"`; show nothing for `null` or a missing field. If `tool_fallback` is true, show a small "tool fallback" tag. Live reports have neither field.
 
@@ -441,6 +443,206 @@ A fall from $40,000,000.00 to $10,000,000.00 gives `"percent_change": "-75.0"` a
 **Backend notes, not for the frontend:**
 - USAspending returns amounts as JSON numbers (`313116922.0`). The backend parses them with `parse_float=Decimal` and stores exact strings. The full raw response is saved in the `evidence` table, and `response_sha256` is the hash of those saved bytes.
 - `response_messages` are USAspending's general notices, copied as returned and shortened here.
+
+## Explanations (branch `grounded-explanations`, for review)
+
+A researcher can ask **why** figures are what they are ("Why were DWSRF obligations to recipients in Texas higher than California in FY2023?") or ask for them **in plain English**. The report then carries an optional **`explanation`** object next to the usual answer. The figures, chart and citations are exactly as before. Design: `docs/expansion_plan.md` sections 32 to 38.
+
+**Which reports have it.** Only answered reports for a "why" or "explain" request. Lookups, clarifications, refusals and every report saved before this change have no `explanation` field. Treat a missing field and `null` the same way: show nothing.
+
+**Model calls.** In model mode an explanation uses up to two more model calls, counted in `model_calls` and the run's cap of 25: one writes the interpretation, and one checks each of its sentences. The check is skipped when code has already rejected every paragraph.
+
+**Explain an existing report.** Add an **Explain** button to an answered report. It sends a new `POST /api/ask` with `explain_report_id`:
+
+```http
+POST /api/ask
+{"question": "Explain this in plain English.", "explain_report_id": "9f3c0a1b2d4e5f60", "use_model": true}
+```
+
+The response is a **new report** (new `report_id`) with the same figures, chart and citations as the selected one, plus `explains_report` (the selected report's ID) and the `explanation`. Nothing is fetched again from USAspending, and its citation links (`citations[].detail_path`) work like any other report's. It appears in History like any other report.
+- Wording about the reader or the style is fine: "Explain that comparison to someone who doesn't know what an obligation is", "Explain this result", "Explain what an obligation means", "Explain this in more detail".
+- 404: the report does not exist or belongs to another account. 400: `explain_report_id` sent together with `follow_up_to`.
+- `status: "unsupported"` with a code-written `unsupported_reason` (and no model run used) when the selected report was not answered, when its extract has changed since (`source_current: false`), when the request asks whether the money improved anything, or when it names something the report does not cover: another year, place, program or measure, a filter, place of performance instead of recipient location (or the reverse), calendar years, nationwide instead of state figures, or a combined total instead of separate figures (or the reverse). Offer "Ask as a new question" for these.
+- Without a selected report, "Explain this comparison in plain English" comes back `needs_clarification`, asking which comparison.
+- "Did the increased funding improve water quality?" comes back `unsupported`: obligations are commitments and cannot show results.
+
+**Fields of `explanation`**
+
+| Field | Meaning |
+|---|---|
+| `request` | `"why"` or `"explain"` |
+| `status` | `"explained"`: at least one model interpretation passed the checks. `"fallback"`: only code-written paragraphs (offline, model or page failure, every model paragraph rejected by code or by the sentence check, the check itself failed, or a premise that was wrong or unclear) |
+| `by` | `"model"` if any paragraph is model-written, otherwise `"code"` |
+| `cause_supported` | For `why`: `true` only when a cited agency passage approved for exactly this comparison states the reason (none is approved yet), otherwise `false`. A model paragraph may still name a *possible* factor ("may have contributed") when `cause_supported` is `false`. `null` for `explain` |
+| `paragraphs[]` | In display order: `kind`, `label` (show it above the paragraph), `by` (`"model"` or `"code"`), `text`, `refs` |
+| `excerpts[]` | Every passage retrieved from curated EPA pages: `excerpt_id` (`X1`…), `source_id`, `agency`, `title`, `url`, `retrieved_at_utc`, `response_sha256`, `replayed`, `text`, `states_reason` |
+| `source_requests` | How many curated pages were requested (at most 2, counted in the question's 6 requests) |
+| `note` | Code-written notes, or `null` |
+
+**Paragraph kinds**
+
+| `kind` | Written by | What it is |
+|---|---|---|
+| `correction` | code | For a why or an explain request: the question's premise is wrong ("Explain the decline" when obligations rose, "Why was FY2023 lower than FY2022?") or unclear, states a size of change ("doubled", "by 50%", "sharply"), or reads the years backwards ("from FY2023 to FY2022"). It states the actual comparison and asks the researcher to rephrase. No model call is made, and no other explanation follows except the limits |
+| `figures` | code | The figures the explanation discusses, each as a complete sentence with its amount, citation markers (both sides of a comparison) and verification or cross-check status |
+| `agency` | code | The agency excerpts the model chose as relevant, quoted word for word with agency, page title and date. The model does not paraphrase the agency |
+| `interpretation` | model | A short plain-English reading, checked twice. Code checks that it cites the chosen facts or excerpts, has no digits, amounts or amount words, does not claim the data was verified, and names another place or program only where a cited excerpt does. It may name a possible factor in hedged words ("may have contributed") only when the checker quotes the cited agency excerpt that describes it, and states a cause as fact only with an approved passage. Then a second model call checks each sentence against only what the paragraph cites. The paragraph is shown only if every sentence is supported |
+| `limitation` | code | What obligations cannot show; for "why", that no cause is established when none is approved; and, for either request, that a possible factor named above is not shown by the figures |
+
+**How to show it**
+- Show each paragraph's `label`, then its `text`, exactly as sent. Mark `by: "model"` paragraphs visibly (for example "AI-written, checked against its sources"). Every amount, year, direction and `[C1]`/`[1]`/`[X1]` marker comes from code.
+- `[C1]`, `[1]` markers open the report's citations as usual. `[X1]` markers point to `excerpts[]`: link the excerpt's `title` to its `url`. When `replayed` is true, add "recorded copy".
+- If `cause_supported` is `false` on a why request, a code paragraph already says that no cause is established. When a model paragraph names a possible factor, on a why or an explain request, a code paragraph says that the figures do not show it is the cause. Do not add wording that suggests a cause.
+- Show `note` in small text when it is not `null`.
+
+### Example A: supported explanation (live report, two states)
+
+Asked with the model on, replaying the recorded USAspending responses and EPA pages. **The model reply in this example is scripted** (it chose the fact `change`, excerpt `X2`, and wrote one interpretation citing `X2`, and the scripted check found its sentence supported), but it went through the real checks and rendering; `tests/test_explanations.py` checks this block against the code. Abridged to the `explanation`; the rest of the report has the fields of Example 1 above (Texas is `O1` here because it was named first), with `tool_calls: 3` (2 USAspending requests and 1 EPA page) and `model_calls: 3` (planning, writing, checking).
+
+```json
+{
+  "request": "why",
+  "status": "explained",
+  "by": "model",
+  "cause_supported": false,
+  "paragraphs": [
+    {
+      "kind": "figures",
+      "label": "What the figures show (written by code)",
+      "by": "code",
+      "text": "In FY2023, obligations to recipients in California were lower than to recipients in Texas by $164,144,078.00 [C1][C2].",
+      "refs": [
+        "change",
+        "O1",
+        "O2"
+      ]
+    },
+    {
+      "kind": "agency",
+      "label": "What the agency's pages say (exact excerpts, quoted by code)",
+      "by": "code",
+      "text": "U.S. Environmental Protection Agency, \"Annual Allotment of Federal Funds to States, Tribes, and Territories\" (retrieved 2026-12-17): “For states and Puerto Rico, the annual allotment is established through a survey of water system capital improvement needs conducted every four years. The SDWA specifies percentages of the national grant funds for allotment to tribes and territories. The allotment to tribes and territories is made first with the remaining amount allotted to states. Each state receives a minimum annual allotment of one percent of the national grant funds after allotments for tribes, territories, and other national reserved programs are made.” [X2]",
+      "refs": [
+        "X2"
+      ]
+    },
+    {
+      "kind": "interpretation",
+      "label": "Interpretation (model-written, checked against its sources; not a finding)",
+      "by": "model",
+      "text": "EPA sets each state's annual allotment through a survey of water system capital improvement needs.",
+      "refs": [
+        "X2"
+      ]
+    },
+    {
+      "kind": "limitation",
+      "label": "Limits of this evidence",
+      "by": "code",
+      "text": "No agency passage approved for this comparison states why these obligations differ between these places, so this explanation does not give a cause. The excerpts are background only.",
+      "refs": []
+    },
+    {
+      "kind": "limitation",
+      "label": "Limits of this evidence",
+      "by": "code",
+      "text": "Obligations are commitments to pay, recorded when a grant is awarded or amended. They are not payments (outlays), and they do not show what the money achieved.",
+      "refs": []
+    }
+  ],
+  "excerpts": [
+    {
+      "excerpt_id": "X1",
+      "source_id": "epa-dwsrf-allotments",
+      "agency": "U.S. Environmental Protection Agency",
+      "title": "Annual Allotment of Federal Funds to States, Tribes, and Territories",
+      "url": "https://www.epa.gov/dwsrf/annual-allotment-federal-funds-states-tribes-and-territories",
+      "retrieved_at_utc": "2026-12-17T01:02:19Z",
+      "response_sha256": "a60b2e50f028e39cfc23ac2d2281cc95f6181ee9f782caafebf76cb5f7ecf93f",
+      "replayed": true,
+      "text": "The Safe Drinking Water Act (SDWA) prescribes the process for the annual allotment of federal funds for the DWSRF program for states, tribes, and territories.",
+      "states_reason": false
+    },
+    {
+      "excerpt_id": "X2",
+      "source_id": "epa-dwsrf-allotments",
+      "agency": "U.S. Environmental Protection Agency",
+      "title": "Annual Allotment of Federal Funds to States, Tribes, and Territories",
+      "url": "https://www.epa.gov/dwsrf/annual-allotment-federal-funds-states-tribes-and-territories",
+      "retrieved_at_utc": "2026-12-17T01:02:19Z",
+      "response_sha256": "a60b2e50f028e39cfc23ac2d2281cc95f6181ee9f782caafebf76cb5f7ecf93f",
+      "replayed": true,
+      "text": "For states and Puerto Rico, the annual allotment is established through a survey of water system capital improvement needs conducted every four years. The SDWA specifies percentages of the national grant funds for allotment to tribes and territories. The allotment to tribes and territories is made first with the remaining amount allotted to states. Each state receives a minimum annual allotment of one percent of the national grant funds after allotments for tribes, territories, and other national reserved programs are made.",
+      "states_reason": false
+    }
+  ],
+  "source_requests": 1,
+  "note": null
+}
+```
+
+### Example B: insufficient evidence (extract report, the model's paragraph rejected)
+
+"Why did nationwide DWSRF obligations rise from FY2022 to FY2023?", with a scripted model reply that chose excerpt `X1` and wrote an invented cause citing it (SYNTHETIC: "EPA confirms the change was caused by drought, not inflation."). Code's checks rejected the paragraph (so the sentence check was not called), and only code paragraphs are shown, and the agency paragraph is the excerpt itself. The `excerpts` array (six passages from two EPA pages, the same fields as in Example A) is omitted here. The `trace` step `explain` lists the rejected paragraph with problem codes only: `{"paragraph": 1, "problems": ["verification_claim", "cause_not_approved"]}`. `tests/test_explanations.py` checks this block against the code too.
+
+```json
+{
+  "request": "why",
+  "status": "fallback",
+  "by": "code",
+  "cause_supported": false,
+  "paragraphs": [
+    {
+      "kind": "figures",
+      "label": "What the figures show (written by code)",
+      "by": "code",
+      "text": "From FY2022 to FY2023, nationwide obligations rose by $2,594,540,665.00 (+82.6%) [1][2].",
+      "refs": [
+        "change",
+        "1",
+        "2"
+      ]
+    },
+    {
+      "kind": "agency",
+      "label": "What the agency's pages say (exact excerpts, quoted by code)",
+      "by": "code",
+      "text": "U.S. Environmental Protection Agency, \"Water Infrastructure Investments\" (retrieved 2026-12-17): “The nation has underinvested in water infrastructure for too long. Insufficient water infrastructure threatens America’s security, and it risks people’s health, jobs, peace of mind, and future prosperity. The Infrastructure Investment and Jobs Act delivers more than $50 billion to EPA to improve our nation’s drinking water, wastewater, and stormwater infrastructure - the single largest investment in water that the federal government has ever made.” [X1]",
+      "refs": [
+        "X1"
+      ]
+    },
+    {
+      "kind": "limitation",
+      "label": "Limits of this evidence",
+      "by": "code",
+      "text": "No agency passage approved for this comparison states why these obligations changed between these years, so this explanation does not give a cause. The excerpts are background only.",
+      "refs": []
+    },
+    {
+      "kind": "limitation",
+      "label": "Limits of this evidence",
+      "by": "code",
+      "text": "Obligations are commitments to pay, recorded when a grant is awarded or amended. They are not payments (outlays), and they do not show what the money achieved.",
+      "refs": []
+    }
+  ],
+  "source_requests": 2,
+  "note": "1 model selection(s) or paragraph(s) failed the checks and were not used."
+}
+```
+
+A question whose premise is wrong ("Why were DWSRF obligations to recipients in California higher than Texas in FY2023?") gets a `correction` paragraph first, labelled "Check of the question (written by code)", that states the actual comparison. Only the new request's own words are checked, so "Why was Texas lower than California?" on a report that shows the opposite is corrected too. No model explanation is requested.
+
+### Example C: an older report (or a lookup)
+
+A report saved before this change, or any lookup, has no `explanation` key at all:
+
+```json
+{"report_kind": "live", "status": "answered", "answer": "Federal obligations for the ...", "comparison": {"type": "between_places", "direction": "lower"}, "chart": {"type": "bar"}}
+```
+
+Render it exactly as today. Do not show an empty explanation panel.
 
 ## Connecting Lovable to the laptop
 

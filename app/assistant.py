@@ -330,6 +330,7 @@ higher lower more less greater smaller same
 combined together altogether sum added add
 get got gets receive received go went goes provide provided allocate allocated allocation
 mean meant reply yes no it is so as well also too
+why explain explained plain english simple terms language reason reasons cause caused behind drove led
 over during since period periods amount amounts level levels figure figures
 s st nd rd th u d c
 """.split()) | QUALIFIER_PREPS | PHRASE_STOPS
@@ -375,6 +376,30 @@ ListingCode = Literal[tuple(sorted(CATALOG))]
 FilterCode = Literal[tuple(FILTERS)]
 
 
+# What kind of request it is (grounded explanations). Only "why", "explain" and "outcome" requests can
+# get the extra explanation step; an ordinary lookup keeps today's path and call count.
+REQUEST_OUTCOME = re.compile(
+    r"\b(improv\w*|impact\w*|effects?|effective\w*|outcomes?|water quality|public health|benefit\w*|"
+    r"accomplish\w*|achiev\w*|make (a|any) difference|made (a|any) difference)\b", re.I)
+REQUEST_WHY = re.compile(
+    r"\bwhy\b|\breasons?\b|\bcaus(e|ed|es)\b|\bwhat (drove|explains|caused|led to)\b|\bhow come\b|"
+    r"\bdrivers?\b|\bdriven\b|\bexplain why\b", re.I)
+REQUEST_EXPLAIN = re.compile(
+    r"\bexplain\b|\bplain (english|language)\b|\bsimple terms\b|\blayman|\bwhat does .{1,40} mean\b|"
+    r"\bwhat (is|are) an? (obligation|outlay)s?\b|\bsomeone who (doesn'?t|does not) know\b", re.I)
+
+
+def find_request(question: str) -> str:
+    """lookup, why, explain or outcome, from the question's own wording (outcome wins, then why)."""
+    if REQUEST_OUTCOME.search(question):
+        return "outcome"
+    if REQUEST_WHY.search(question):
+        return "why"
+    if REQUEST_EXPLAIN.search(question):
+        return "explain"
+    return "lookup"
+
+
 class Interpretation(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -392,6 +417,7 @@ class Interpretation(BaseModel):
     unsupported_filters: list[FilterCode]
     clarification_reason: Literal["none", "ambiguous_program", "missing_program", "ambiguous_place",
                                   "unclear_measure", "unclear_year_basis", "missing_year"]
+    request_type: Literal["lookup", "why", "explain", "outcome"]
 
 
 def _strict_schema() -> dict:
@@ -436,7 +462,10 @@ def offline_interpret(question: str) -> Interpretation:
             r"spend|spent|obligat|fund|grant|money|budget|outlay|cost|award|dollar", t):
         status = "unsupported"
     reason = "ambiguous_program" if candidates else "ambiguous_place" if ambiguous_places else "none"
-    return Interpretation(status=status, topic=topic, candidate_listings=candidates,
+    request = find_request(question)
+    if request == "outcome":
+        status = "unsupported"
+    return Interpretation(status=status, topic=topic, candidate_listings=candidates, request_type=request,
                           measure=measure, fiscal_years=years, year_basis=basis, states=states,
                           geography_basis=find_basis(question), quarters=quarters, months=months,
                           operation=find_operation(t, states, years),
@@ -459,6 +488,7 @@ def question_facts(question: str) -> dict:
         "quarters": quarters,
         "months": months,
         "restrictions": find_restrictions(question),
+        "request": find_request(question),
     }
 
 
@@ -512,6 +542,11 @@ def check_plan(interp: Interpretation, question: str) -> tuple[Interpretation, l
         update["operation"] = expected
     if f["ambiguous_places"] and interp.clarification_reason != "ambiguous_place" and not interp.states:
         update["clarification_reason"] = "ambiguous_place"
+    # The kind of request: the question's wording can add "why", "explain" or "outcome" to a plan that
+    # missed it, and an outcome question is never treated as a spending lookup.
+    if f["request"] != interp.request_type and (interp.request_type == "lookup" or f["request"] == "outcome"):
+        added.append(f"request: {f['request']}")
+        update["request_type"] = f["request"]
     invented = {
         "states": [s for s in interp.states if s not in f["states"]],
         "fiscal_years": [y for y in interp.fiscal_years if y not in f["years"]],
@@ -567,6 +602,16 @@ def clarification_text(reason: str, cov: str, scope: str, candidates: list[str] 
 
 FIRST_LIVE_FY = 2008  # USAspending searches start at 2007-10-01
 
+OUTCOME_LIMIT = (
+    "Obligations record money the federal government committed to a program, not what the money achieved. "
+    "USAspending.gov has no water-quality, public-health or project-completion results, so this assistant cannot "
+    "say whether the funding improved them. It can show how obligations changed, for example: How did DWSRF "
+    "obligations change from FY2022 to FY2023? EPA and state reports on completed projects are the place to look "
+    "for results.")
+WHICH_COMPARISON = (
+    "Which comparison should I explain? Open a report and choose Explain, or ask again with the program, places "
+    "and fiscal years, for example: Explain the change in DWSRF obligations from FY2022 to FY2023 in plain English.")
+
 
 def last_complete_fy(today: date | None = None) -> int:
     """The latest federal fiscal year (October to September) that has ended. The current one is partial."""
@@ -609,11 +654,15 @@ def decide(i: Interpretation, coverage: tuple[int, ...], other_name: str | None 
     scope = scope_sentence(coverage, live_on)
     ask = lambda reason: Decision("needs_clarification", message=clarification_text(reason, cov, scope, i.candidate_listings, live_on))  # noqa: E731
 
+    if i.request_type == "outcome":  # obligations cannot show what the money achieved (grounded explanations)
+        return Decision("unsupported", message=OUTCOME_LIMIT)
     if i.topic == "cwsrf" and not live_on:  # only the live tools can answer the CWSRF
         other_name = other_name or f"The {CATALOG['66.458']} (66.458)"
     if i.topic == "other" or (i.topic == "cwsrf" and not live_on):
         where = "available in this version" if live_on else "in the loaded data"
         return Decision("unsupported", message=f"{other_name or 'The program you asked about'} is not {where}. {scope}")
+    if i.request_type == "explain" and ((i.topic == "none" and not i.candidate_listings) or not i.fiscal_years):
+        return Decision("needs_clarification", message=WHICH_COMPARISON)  # nothing selected to explain
     if i.topic == "none" and i.status == "unsupported" and not i.candidate_listings:
         return Decision("unsupported", message="That question is not about federal spending in the loaded data. " + scope)
     narrower = ([] if live_on else [f"state: {live.STATE_NAMES[s].removeprefix('the ')} ({s})" for s in i.states]) \
@@ -1018,15 +1067,15 @@ def run_question(question: str, ds: data.Dataset, model: CappedModel | None = No
     calls = lambda: model.calls if model else 0  # noqa: E731
     if decision.status != "answered":
         return {"status": decision.status, "message": decision.message, "years": [], "combined_question": combined,
-                "answer": None, "trace": trace, "model_calls": calls()}
+                "answer": None, "trace": trace, "request_type": interp.request_type, "model_calls": calls()}
 
     if route == "live":  # 3. retrieve with the government tools; code writes the report (app/live.py)
         evidence, problem = fetch_live(plan, tools, trace)
         if problem:
             return {"status": "unsupported", "route": "live", "message": problem, "years": [], "combined_question": combined,
-                    "answer": None, "plan": plan, "evidence": [], "trace": trace, "model_calls": calls()}
+                    "answer": None, "plan": plan, "evidence": [], "trace": trace, "request_type": interp.request_type, "model_calls": calls()}
         return {"status": "answered", "route": "live", "message": "", "years": [], "combined_question": combined,
-                "answer": None, "plan": plan, "evidence": evidence, "trace": trace, "model_calls": calls()}
+                "answer": None, "plan": plan, "evidence": evidence, "trace": trace, "request_type": interp.request_type, "model_calls": calls()}
 
     years = decision.fiscal_years
 
@@ -1078,4 +1127,4 @@ def run_question(question: str, ds: data.Dataset, model: CappedModel | None = No
     trace.append({"step": "write", "by": "code", "template": True})
     return {"status": "answered", "message": "", "years": years, "combined_question": combined,
             "answer": render(text, ds, years), "evidence_by": "code" if (tool_fallback or not model) else "model",
-            "tool_fallback": tool_fallback, "trace": trace, "model_calls": model.calls if model else 0}
+            "tool_fallback": tool_fallback, "trace": trace, "request_type": interp.request_type, "model_calls": model.calls if model else 0}

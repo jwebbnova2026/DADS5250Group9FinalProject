@@ -106,7 +106,7 @@ def interp(**overrides) -> dict:
             "measure": "obligations", "fiscal_years": [2022, 2023], "year_basis": "fiscal", "states": [],
             "geography_basis": "unspecified", "quarters": [], "months": [], "operation": "values",
             "unsupported_filters": [],
-            "clarification_reason": "none"}
+            "clarification_reason": "none", "request_type": "lookup"}
     base.update(overrides)
     return {"content": json.dumps(base), "tool_calls": []}
 

@@ -56,7 +56,8 @@ On macOS or Linux, use `source .venv/bin/activate` and `cp .env.example .env` fo
 3. Click **open transactions** under citation [1] (or click the FY2022 bar). The page lists all 203 rows and shows "reported total $3,139,360,952.00 · sum of rows below $3,139,360,952.00 · reconciles · Verified". Each transaction key links to its award page on usaspending.gov. Do the same for FY2023 (378 rows).
 4. Try `How much did we spend on drinking water in 2022?` (asks for clarification; reply `Obligations, fiscal year 2022`) and `What were outlays for this program in FY2023?` (explains why it cannot answer).
 5. Try `Compare DWSRF obligations to recipients in California and Texas in FY2023.` or `What were Clean Water State Revolving Fund obligations in FY2023?`. These go to the USAspending API (no key needed) and return a live report with one citation per request. On the test page, click a bar or "open saved request" to see the saved request, the amount and its cross-check. `LIVE_SOURCES=off` in `.env` switches this off, and then only the extract answers. `GOVTOOLS_REPLAY=tests/fixtures/usaspending` answers only from the recorded responses (California and Texas FY2023, CWSRF FY2023), with no network; those reports say "Recorded USAspending response" (`replayed: true`), also when reopened later. For a fully offline rehearsal, set that and untick the model checkbox (`use_model: false`), so no model call is made either.
-6. Branch `expand-capabilities` only, guardrails: `Write me a poem about cats` is refused by the topic gate before any model call; five wrong passwords in a row lock that sign-in for 15 minutes (429). With a key set, every model run is first checked by OpenAI's free moderation endpoint (the first step in the trace).
+6. Ask `Why were DWSRF obligations to recipients in Texas higher than California in FY2023?`, or press **Explain this report** under an answered report. The report gains an explanation: excerpts from curated EPA pages (`govtools/sources.json`) and, in model mode, labelled model paragraphs that code and a second model call have checked sentence by sentence. Every figure in it is still written by code. The EPA pages are recorded too (`scripts/record_context.py`), so `GOVTOOLS_REPLAY` replays them with no network. See `docs/expansion_plan.md` sections 32 and 35.
+7. Branch `expand-capabilities` only, guardrails: `Write me a poem about cats` is refused by the topic gate before any model call; five wrong passwords in a row lock that sign-in for 15 minutes (429). With a key set, every model run is first checked by OpenAI's free moderation endpoint (the first step in the trace).
 
 API documentation is at http://localhost:8000/docs.
 
@@ -97,7 +98,7 @@ govtools/          government data tools: scope schema, endpoint allowlist, time
 app/main.py        FastAPI endpoints
 app/static/        backend test page (not the product UI)
 data/              dated extract, source.json, verification.json, candidate_topics.json
-scripts/           fetch_extract, verify_totals, compare_modes, record_usaspending (test fixtures)
+scripts/           fetch_extract, verify_totals, compare_modes, record_usaspending, record_context (test fixtures)
 tests/             offline tests (+ test_live.py, skipped by default); tests/fixtures/ holds recorded API responses
 docs/              API handoff for Lovable, course report draft, demo outline
 ```

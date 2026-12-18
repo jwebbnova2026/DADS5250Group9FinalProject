@@ -29,13 +29,14 @@ from pathlib import Path
 from mcp import Client
 from mcp.client.stdio import StdioServerParameters
 
+from .context import ContextPage, load_sources
 from .http import ToolError
 from .scope import Scope, spending_over_time_request
 from .tools import McpUnavailable
 from .usaspending import Evidence
 
 ROOT = Path(__file__).resolve().parents[1]
-ERROR_PREFIX = "Error executing tool get_obligations: "
+ERROR_PREFIX = "Error executing tool {}: "
 
 
 def stdio_server(replay: Path | None = None) -> StdioServerParameters:
@@ -47,9 +48,10 @@ def stdio_server(replay: Path | None = None) -> StdioServerParameters:
 
 
 class McpTools:
-    def __init__(self, server=None, timeout: float = 30.0):
+    def __init__(self, server=None, timeout: float = 30.0, sources=None):
         self.server = server if server is not None else stdio_server()
         self.timeout = timeout
+        self.sources = sources if sources is not None else load_sources()
         self._lock = threading.Lock()
         self._loop: asyncio.AbstractEventLoop | None = None
         self._thread: threading.Thread | None = None
@@ -125,23 +127,45 @@ class McpTools:
 
     # ------------------------------------------------------------ the tool
 
-    def fetch(self, scope: Scope, citation_id: str) -> tuple[Evidence, str]:
-        body = spending_over_time_request(scope)  # NotRepresentable is raised here, before any call
+    def _call(self, tool: str, arguments: dict):
+        """One tool call. A failure after the request was sent is a ToolError and is never retried."""
         client = self._session()
-        call = client.call_tool("get_obligations", {"scope": scope.model_dump(), "citation_id": citation_id})
-        future = asyncio.run_coroutine_threadsafe(call, self._loop)
+        future = asyncio.run_coroutine_threadsafe(client.call_tool(tool, arguments), self._loop)
         try:
             result = future.result(self.timeout)
         except Exception as e:  # noqa: BLE001  timeout, crash or lost connection after the request was sent
-            # The server may already have sent the request to USAspending, so nothing retries it: the
-            # session is reset (the next question starts a new server) and this question gets no figures.
+            # The server may already have sent the request, so nothing retries it: the session is reset
+            # (the next question starts a new server) and this request gets no result.
             future.cancel()
             self._reset()
             raise ToolError(f"the govtools MCP server did not answer this request ({type(e).__name__})") from None
         if result.is_error:
             text = " ".join(getattr(b, "text", "") for b in result.content).strip()
-            raise ToolError(text.removeprefix(ERROR_PREFIX) or "the govtools MCP server refused the request")
-        sc = result.structured_content or {}
+            raise ToolError(text.removeprefix(ERROR_PREFIX.format(tool)) or "the govtools MCP server refused the request")
+        return result.structured_content or {}
+
+    def context(self, source_id: str, listing: str) -> tuple[ContextPage, str]:
+        source = self.sources.get(source_id)
+        if source is None:
+            raise ToolError("that source is not on the curated list")
+        sc = self._call("get_context", {"source_id": source_id, "listing": listing})
+        try:
+            page = ContextPage(**{k: sc[k] for k in ("source_id", "agency", "title", "url", "retrieved_at_utc",
+                                                     "response_sha256", "replayed", "excerpts", "dropped_instructions")})
+            ok = (isinstance(page.replayed, bool) and isinstance(page.excerpts, list)
+                  and all(isinstance(x, dict) and isinstance(x.get("text"), str) and isinstance(x.get("explains"), list)
+                          for x in page.excerpts))
+        except (KeyError, TypeError):
+            ok = False
+        if not ok:
+            raise ToolError("the govtools MCP server returned a malformed result")
+        if (page.source_id, page.url, page.title) != (source.id, source.url, source.title):
+            raise ToolError("the govtools MCP server returned a page that does not match the request")
+        return page, "mcp"
+
+    def fetch(self, scope: Scope, citation_id: str) -> tuple[Evidence, str]:
+        body = spending_over_time_request(scope)  # NotRepresentable is raised here, before any call
+        sc = self._call("get_obligations", {"scope": scope.model_dump(), "citation_id": citation_id})
         try:
             raw = base64.b64decode(sc["response_base64"], validate=True)
             if not isinstance(sc["replayed"], bool):

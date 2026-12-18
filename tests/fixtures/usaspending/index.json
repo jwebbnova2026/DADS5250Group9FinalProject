@@ -20,6 +20,24 @@
       "stem": "sot_66458_fy2023_national",
       "endpoint": "https://api.usaspending.gov/api/v2/search/spending_over_time/",
       "retrieved_at_utc": "2026-12-16T04:49:36Z"
+    },
+    {
+      "stem": "ctx_epa-water-infrastructure-investments",
+      "endpoint": "https://www.epa.gov/infrastructure/water-infrastructure-investments",
+      "method": "GET",
+      "retrieved_at_utc": "2026-12-17T01:02:19Z"
+    },
+    {
+      "stem": "ctx_epa-dwsrf-allotments",
+      "endpoint": "https://www.epa.gov/dwsrf/annual-allotment-federal-funds-states-tribes-and-territories",
+      "method": "GET",
+      "retrieved_at_utc": "2026-12-17T01:02:19Z"
+    },
+    {
+      "stem": "ctx_epa-cwsrf-about",
+      "endpoint": "https://www.epa.gov/cwsrf/about-cwsrf",
+      "method": "GET",
+      "retrieved_at_utc": "2026-12-17T01:02:19Z"
     }
   ]
 }

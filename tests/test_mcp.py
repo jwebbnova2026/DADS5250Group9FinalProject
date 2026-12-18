@@ -50,15 +50,18 @@ def run(coro):
 
 # ---------------------------------------------------------------- the server
 
-def test_the_server_offers_one_read_only_tool_with_typed_arguments():
+def test_the_server_offers_two_read_only_tools_with_typed_arguments():
     async def listing():
         async with Client(build_server(RecordedTransport(FIXTURES))) as c:
             return (await c.list_tools()).tools
-    [tool] = run(listing())
-    assert tool.name == "get_obligations"
-    assert tool.annotations.read_only_hint is True and tool.annotations.destructive_hint in (None, False)
-    assert set(tool.input_schema["properties"]) == {"scope", "citation_id"}
-    assert {"response_base64", "response_sha256", "request_body"} <= set(tool.output_schema["properties"])
+    tools = {t.name: t for t in run(listing())}
+    assert set(tools) == {"get_obligations", "get_context"}
+    for tool in tools.values():
+        assert tool.annotations.read_only_hint is True and tool.annotations.destructive_hint in (None, False)
+    assert set(tools["get_obligations"].input_schema["properties"]) == {"scope", "citation_id"}
+    assert {"response_base64", "response_sha256", "request_body"} <= set(tools["get_obligations"].output_schema["properties"])
+    assert set(tools["get_context"].input_schema["properties"]) == {"source_id", "listing"}  # no URL argument
+    assert {"excerpts", "url", "retrieved_at_utc"} <= set(tools["get_context"].output_schema["properties"])
 
 
 def test_tool_text_names_the_scope_and_never_an_amount():
