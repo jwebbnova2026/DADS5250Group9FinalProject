@@ -8,7 +8,7 @@ import pytest
 from app import assistant
 from app.main import Settings
 from govtools.http import RecordedTransport, ToolError
-from tests.conftest import FIXTURES, interp, login
+from tests.conftest import FIXTURES, GOOD_TEXT, final, interp, login, tool_call
 from tests.test_live_reports import QUESTION as ADAM_Q
 from tests.test_live_reports import doc_example, no_figures
 
@@ -237,16 +237,6 @@ def test_a_comparison_keeps_both_places_after_a_timeout(make_client, q):
     assert rep["mode"] == "offline" and rep["request_plan"]["operation"] == "compare_places"
     assert sent(t) == [(["CA"], "2023"), (["TX"], "2023")]
     assert rep["comparison"]["direction"] == "higher"
-
-
-def test_a_model_plan_that_drops_the_comparison_is_never_fetched(make_client):
-    """A scripted `values` plan for Adam's comparison passed without a conflict."""
-    c, h, t = recorder_client(make_client, [interp(states=["CA", "TX"], fiscal_years=[2023], operation="values",
-                                                   geography_basis="recipient_location")])
-    rep = ask(c, h, ADAM_Q)
-    check = next(x for x in rep["trace"] if x["step"] == "check_plan")
-    assert any(x.startswith("operation:") for x in check["conflicts"])
-    assert rep["status"] == "needs_clarification" and t.calls == []
 
 
 @pytest.mark.parametrize("q", ["Compare DWSRF obligations in California in FY2023", "Did DWSRF obligations increase in FY2023?",
@@ -479,3 +469,127 @@ def test_the_guide_reads_a_missing_report_kind_as_extract(make_client):
     store.db.execute("UPDATE reports SET body=? WHERE id=?", (json.dumps(body), rep["report_id"]))
     old = c.get(f"/api/reports/{rep['report_id']}", headers=h).json()
     assert "report_kind" not in old and old.get("report_kind", "extract") == "extract" and old["years"]
+
+
+# ---------------------------------------------------------------- compatible operations
+#
+# values, compare_years and compare_places fetch the same observations, so a disagreement between the
+# model's operation and the question's reading among them is resolved, recorded in the trace, and
+# answered. Combined versus separate figures fetches different data, so that disagreement still asks.
+
+REF_Q = "How much did the federal government obligate for the Drinking Water State Revolving Fund in FY2022 and FY2023?"
+TWO_STATES = "What were DWSRF obligations to recipients in California and Texas in FY2023?"
+COMBINED_Q = "What were DWSRF obligations to recipients in California and Texas combined in FY2023?"
+SAME_KEYS = ("answer", "request_plan", "observations", "comparison", "chart")
+
+
+def check_step(rep):
+    return next(x for x in rep["trace"] if x["step"] == "check_plan")
+
+
+def places_plan(op, **kw):
+    return interp(**{"states": ["CA", "TX"], "fiscal_years": [2023], "operation": op,
+                     "geography_basis": "recipient_location", **kw})
+
+
+@pytest.mark.parametrize("q", [REF_Q, "What were DWSRF obligations in FY2022 and FY2023?",
+                               "How much did the DWSRF obligate in fiscal years 2022 and 2023?"])
+@pytest.mark.parametrize("op", ["values", "compare_years"])
+def test_two_years_are_answered_whichever_operation_the_model_reads(make_client, q, op):
+    c, h, t = recorder_client(make_client, [interp(operation=op), tool_call(), final(GOOD_TEXT)])
+    rep = ask(c, h, q)
+    offline = ask(c, h, q, use_model=False)
+    step = check_step(rep)
+    assert rep["status"] == offline["status"] == "answered" and rep["model_calls"] >= 1 and offline["model_calls"] == 0
+    assert step["conflicts"] == []
+    assert any(x.startswith("operation:") for x in step["added_from_question"]) == (op != "compare_years")
+    assert rep["answer"] == offline["answer"] and rep["years"] == offline["years"] and t.calls == []
+    assert [y["fiscal_year"] for y in rep["years"]] == [2022, 2023]
+
+
+@pytest.mark.parametrize("q", [ADAM_Q, TWO_STATES, "DWSRF obligations to recipients in CA and TX in FY2023"])
+@pytest.mark.parametrize("op", ["values", "compare_places"])
+def test_two_states_are_fetched_separately_whichever_operation_the_model_reads(make_client, q, op):
+    c, h, t = recorder_client(make_client, [places_plan(op)])
+    rep = ask(c, h, q)
+    assert rep["status"] == "answered" and check_step(rep)["conflicts"] == []
+    assert any(x.startswith("operation:") for x in check_step(rep)["added_from_question"]) == (op == "values")
+    assert sent(t) == [(["CA"], "2023"), (["TX"], "2023")]
+    assert rep["request_plan"]["operation"] == "compare_places" and rep["comparison"]["direction"] == "higher"
+    offline = ask(c, h, q, use_model=False)
+    for key in SAME_KEYS:
+        assert rep[key] == offline[key], key
+
+
+def test_an_explicit_combined_total_is_one_request_in_both_modes(make_client):
+    c, h, t = recorder_client(make_client, [places_plan("combined")])
+    rep = ask(c, h, COMBINED_Q)
+    assert rep["status"] == "answered" and check_step(rep)["conflicts"] == []
+    assert sent(t) == [(["CA", "TX"], "2023")] and len(rep["observations"]) == 1
+    offline = ask(c, h, COMBINED_Q, use_model=False)
+    for key in SAME_KEYS:
+        assert rep[key] == offline[key], key
+
+
+@pytest.mark.parametrize("q, op", [(COMBINED_Q, "compare_places"), (COMBINED_Q, "values"),
+                                   (TWO_STATES, "combined"), (ADAM_Q, "combined")])
+def test_combined_versus_separate_figures_is_never_resolved_silently(make_client, q, op):
+    c, h, t = recorder_client(make_client, [places_plan(op)])
+    rep = ask(c, h, q)
+    assert any(x.startswith("operation:") for x in check_step(rep)["conflicts"])
+    assert rep["status"] == "needs_clarification" and t.calls == []
+
+
+@pytest.mark.parametrize("q, plan", [
+    (ADAM_Q, places_plan("values", fiscal_years=[2022, 2023])),           # a year the question does not name
+    (ADAM_Q, places_plan("compare_places", states=["CA", "TX", "NY"])),  # a state the question does not name
+    (ADAM_Q, places_plan("values", topic="cwsrf")),                       # another program
+    (ADAM_Q, places_plan("values", geography_basis="place_of_performance")),
+    (REF_Q, interp(operation="compare_years", fiscal_years=[2021, 2023])),
+    ("What were DWSRF outlays in FY2022 and FY2023?", interp(operation="compare_years")),
+])
+def test_genuine_scope_conflicts_still_stop_the_answer(make_client, q, plan):
+    c, h, t = recorder_client(make_client, [plan])
+    rep = ask(c, h, q)
+    assert rep["status"] in ("needs_clarification", "unsupported") and rep["answer"] is None and t.calls == []
+    assert [x for x in check_step(rep)["conflicts"] if not x.startswith("operation:")]
+
+
+ONE_SIDED = [
+    ("Were DWSRF obligations higher in FY2023?", interp(operation="compare_years", fiscal_years=[2023])),
+    ("Were DWSRF obligations higher in California in FY2023?",
+     interp(operation="compare_places", states=["CA"], fiscal_years=[2023])),
+    ("Why were DWSRF obligations lower in FY2023?",
+     interp(operation="compare_years", fiscal_years=[2023], request_type="why")),
+]
+
+
+@pytest.mark.parametrize("q, plan", ONE_SIDED)
+@pytest.mark.parametrize("use_model", [True, False])
+def test_a_comparison_with_one_side_asks_for_the_other_before_anything_is_fetched(make_client, q, plan, use_model):
+    c, h, t = recorder_client(make_client, [plan])
+    rep = ask(c, h, q, use_model=use_model)
+    assert rep["status"] == "needs_clarification" and rep["answer"] is None and t.calls == []
+    assert rep["clarification_question"].startswith("A comparison needs both sides")
+    assert not tool_calls(rep) and "explanation" not in rep and no_figures(rep["clarification_question"])
+    assert not [x for x in rep["trace"] if x.get("step") == "check_plan" and
+                any("same figures" in a for a in x["added_from_question"])]
+
+
+@pytest.mark.parametrize("use_model", [True, False])
+def test_a_single_value_lookup_is_still_answered(make_client, use_model):
+    c, h, t = recorder_client(make_client, [interp(fiscal_years=[2023])])
+    rep = ask(c, h, "What were DWSRF obligations in FY2023?", use_model=use_model)
+    assert rep["status"] == "answered" and [y["fiscal_year"] for y in rep["years"]] == [2023]
+
+
+@pytest.mark.parametrize("model_states", [["TX", "CA"], ["TX"]])
+def test_state_order_follows_the_question_not_the_model(make_client, model_states):
+    c, h, t = recorder_client(make_client, [places_plan("compare_places", states=model_states)])
+    rep = ask(c, h, TWO_STATES)
+    offline = ask(c, h, TWO_STATES, use_model=False)
+    assert rep["status"] == "answered" and rep["comparison"]["direction"] == "higher"
+    for key in SAME_KEYS:
+        assert rep[key] == offline[key], key
+    strip = lambda cs: [{k: v for k, v in x.items() if k != "detail_path"} for x in cs]  # noqa: E731
+    assert strip(rep["citations"]) == strip(offline["citations"])

@@ -234,7 +234,7 @@ def extract_years(t: str) -> list[int]:
 
 
 COMBINE_WORDS = r"\b(combined|together|in total|altogether|sum of|added up)\b"
-COMPARE_WORDS = r"\b(compare|compared|comparison|versus|vs\.?|than|difference|change|changed|rise|rose|fall|fell|grow|grew|increase|increased|decrease|decreased)\b"
+COMPARE_WORDS = r"\b(compare|compared|comparison|versus|vs\.?|than|higher|lower|difference|change|changed|rise|rose|fall|fell|grow|grew|increase|increased|decrease|decreased)\b"
 
 
 def explicit_operation(t: str) -> str | None:
@@ -247,12 +247,15 @@ def explicit_operation(t: str) -> str | None:
 
 
 def find_operation(t: str, states: list[str], years: list[int]) -> str:
+    """The operation the question's shape supports. Two places in one year, or two years for one place,
+    are shown with their comparison whether or not the question says "compare": the figures fetched
+    are the same either way. Only a combined total, which fetches different data, needs the words."""
     op = explicit_operation(t)
     if op == "combined" and len(states) >= 2:
         return "combined"
-    if op == "compare" and len(states) == 2:
+    if len(states) == 2 and (op == "compare" or len(set(years)) == 1):
         return "compare_places"
-    if op == "compare" and len(years) == 2 and len(states) <= 1:
+    if len(set(years)) == 2 and len(states) <= 1:
         return "compare_years"
     return "values"
 
@@ -533,11 +536,19 @@ def check_plan(interp: Interpretation, question: str) -> tuple[Interpretation, l
     if f["basis"] != "unspecified" and interp.geography_basis != f["basis"]:
         conflicts.append(f"location basis: question says {f['basis']}, plan says {interp.geography_basis}")
         update["geography_basis"] = f["basis"]
-    # The operation is read from the question's own wording and places/years: a plan that drops an explicit comparison, or invents one, is a conflict.
+    # The operation is read from the question's shape. When the question gives a complete pair, values,
+    # compare_years and compare_places fetch the same observations, so a disagreement among them takes the
+    # question's reading and is recorded. Combined versus separate figures fetches different data, so
+    # that disagreement is a conflict. A comparison the question does not complete is kept, and decide
+    # asks for the missing side.
     expected = find_operation(question.lower(), f["states"], f["years"])
     if interp.operation != expected:
-        conflicts.append(f"operation: question reads as {expected}, plan says {interp.operation}")
-        update["operation"] = expected
+        if "combined" in (interp.operation, expected):
+            conflicts.append(f"operation: question reads as {expected}, plan says {interp.operation}")
+            update["operation"] = expected
+        elif expected != "values":
+            added.append(f"operation: {expected} (plan said {interp.operation}; same figures)")
+            update["operation"] = expected
     if f["ambiguous_places"] and interp.clarification_reason != "ambiguous_place" and not interp.states:
         update["clarification_reason"] = "ambiguous_place"
     # The kind of request: the question's wording can add "why", "explain" or "outcome" to a plan that
@@ -555,6 +566,10 @@ def check_plan(interp: Interpretation, question: str) -> tuple[Interpretation, l
         if extra and not (name == "states" and f["ambiguous_places"]):  # "in me" may be Maine: ask, below
             conflicts.append(f"{name}: plan names {extra}, the question does not")
             update[name] = [x for x in update.get(name, getattr(interp, name)) if x not in extra]
+    # Separate state figures follow the order the question names them, not the order the plan lists them.
+    states = update.get("states", interp.states)
+    if set(states) == set(f["states"]) and states != f["states"]:
+        update["states"] = list(f["states"])
     return (interp.model_copy(update=update) if update else interp), added, conflicts
 
 
@@ -706,6 +721,10 @@ def decide(i: Interpretation, coverage: tuple[int, ...], other_name: str | None 
         return Decision("unsupported", message=(
             "This question pairs each place with its own fiscal year, but one question can ask only for the same "
             "fiscal years for every place. Please ask about each place and year as a separate question."))
+    pair = {"compare_years": len(set(i.fiscal_years)) == 2 and len(set(i.states)) <= 1,
+            "compare_places": len(set(i.states)) == 2 and len(set(i.fiscal_years)) == 1}
+    if not pair.get(i.operation, True):  # a comparison with a side missing, or more than two sides
+        return ask("incomplete_comparison")
     if i.status == "needs_clarification":
         return ask(i.clarification_reason)
     if i.status == "unsupported":
