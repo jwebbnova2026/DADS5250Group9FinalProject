@@ -65,10 +65,12 @@ Astra's probe showed that today's offline path answers "what were dwsrf obligati
 - **The first build declines any dimension an observation cannot represent**, rather than answering a broader question. Examples: months if the tool returns only fiscal years, a recipient filter, or an outlay measure.
 - **The matcher recognises more forms.** Lowercase postal codes are matched in context ("in ca", "for tx"), with tests for false positives ("in", "or", "me", "oh", "ok", "hi" as ordinary words). It also recognises quarters (`Q1`, "first quarter"), months, and named recipients.
 - **The requested operation is recorded before retrieval** as the report's `request_plan`: `{"operation": ..., "required_scopes": [...]}`. The operation is one of:
-  - `values`: one or more separate values.
-  - `compare_places`: two places, same period.
-  - `compare_years`: two periods, same place.
-  - `combined`: one total over several states.
+  - `values`: separate values (one place and one year, or more than two of either).
+  - `compare_places`: two places, same period, with or without the word "compare".
+  - `compare_years`: two periods, same place, with or without the word "compare".
+  - `combined`: one total over several states, only when the question asks for one.
+
+  `check_plan` reads the operation from the question's shape (`find_operation`). `values`, `compare_places` and `compare_years` need the same observations, so when the model's operation differs among them, code uses the question's reading, records it in `added_from_question`, and answers. This applies only when the question itself gives a complete pair. A disagreement involving `combined` changes the data fetched, so it stays a conflict and the researcher is asked to restate the question. A comparison the question does not complete ("Were DWSRF obligations higher in FY2023?", or a model plan that compares with only one year or place) is asked about (`incomplete_comparison`) before anything is fetched. Separate state figures follow the order the question names the states, whatever order the plan lists them in.
 
   `required_scopes` lists one full scope per cell. Each scope, and each saved observation, has **exactly one period**, so "FY2022 and FY2023" is two scopes. California and Texas look the same in the scope fields whether the user wants them compared or combined. The operation is what tells them apart: `compare_places` needs two state requests, and `combined` needs one request filtered to both states.
 - **Evidence is accepted per requested cell.** The requested scope is expanded into cells, one per program × place × period being compared, and each cell needs exactly one matching observation. Coverage is tracked per cell, not per year.
